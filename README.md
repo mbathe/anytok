@@ -1,21 +1,22 @@
 # anytok
 
 [![Rust](https://img.shields.io/badge/Rust-SIMD_%2B_Zero--Copy_mmap-orange.svg)](./Cargo.toml)
-[![Certification](https://img.shields.io/badge/Certification-222%2F222_Tests_(100.0000%25_Exact)-brightgreen.svg)](#222--222-official-ground-truth-certification-37-repositories-50-families)
-[![Models](https://img.shields.io/badge/Models-351_Models_%2F_50_Families-blue.svg)](./specs/)
+[![Certification](https://img.shields.io/badge/Certification-294%2F294_Tests_(100.0000%25_Exact)-brightgreen.svg)](#294--294-official-ground-truth-certification-49-repositories-32-vocabularies)
+[![OpenRouter](https://img.shields.io/badge/OpenRouter-473%2F473_Models_(100%25_Covered)-brightgreen.svg)](./docs/OPENROUTER_CATALOG.md)
+[![Models](https://img.shields.io/badge/Models-498_Models_%2F_32_Vocabularies-blue.svg)](./specs/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**Ultra-fast, 100% local, zero-latency pre-flight LLM token counter, multimodal context X-Ray, 351-model cost matrix, and AST-safe budget fitter in Rust.**
+**Ultra-fast, 100% local, zero-latency pre-flight LLM token counter, multimodal context X-Ray, 498-model cost matrix (100% of OpenRouter), and AST-safe budget fitter in Rust.**
 
 > OpenRouter, `genai-prices`, and `models.dev` tell you what an LLM request cost **after** you send it.  
-> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 25 official BPE & SentencePiece vocabularies (3.16 million rules)** and **351 model specifications across all 50 major global LLM families**, certified at **100.0000% bit-for-bit parity (`222/222` tests with `+0` token error)** at up to **1.16 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
+> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 32 official BPE, SentencePiece, and SuperBPE vocabularies (4.21 million rules)** and **498 model specifications (including 100% of all 473 live OpenRouter models across 65 providers)**, certified at **100.0000% bit-for-bit parity (`294/294` tests across 49 official repositories with `+0` token error)** at up to **1.16 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
 
 ---
 
 ## Core Capabilities
 
-1. **100% Self-Contained Zero-Download Binary (`18 MB` standalone)** — Embeds all 25 compressed official vocabularies (`crates/anytok-core/vocabs/*.ezbpe`, 3,167,002 exact BPE rules) directly in `.rodata`. Works out of the box on completely air-gapped servers with **zero external downloads**, automatically promoting touched vocabularies into 64-byte aligned POSIX `mmap` tables (`~11.5 µs` subsequent loads).
-2. **351 Models Across All 50 LLM Families Out-of-the-Box (`anytok models`, `specs/*.toml`)** — Covers OpenAI (`GPT-4o/4.1/5/6`, `o1/o3/o4`, `GPT-4/3.5`, `gpt-oss`, `GPT-2`), Anthropic (`Claude 3.5/4/4.5/5`), Google (`Gemini 2.5/3/4`, `Gemma 2/3/4`), DeepSeek (`V4-Pro`, `V4.1-Flash`, `V3.2`, `R1`), Alibaba (`Qwen 2.5/3/3.8/4`), Meta (`Llama 3.1/3.3`, `Llama 4`, `Muse`), Mistral (`Large 4`, `Medium 3.5`, `Pixtral`, `Codestral`), Moonshot (`Kimi K2/K2.5/K3/K3.1`), Z.ai (`GLM-4/5.2/5.3/5.4`), xAI (`Grok 3/4/4.7`), Cohere (`Command-R/A`), MiniMax (`M1/M3/M4`), Microsoft (`Phi-4`), NVIDIA (`Nemotron`), Amazon (`Nova`), Perplexity (`Sonar`), Xiaomi (`MiMo`), ByteDance (`Seed/UI-TARS`), Tencent (`Hunyuan/HY4`), InclusionAI (`Ling`), Liquid (`LFM`), Upstage (`Solar`), Baidu (`ERNIE`), IBM (`Granite`), AllenAI (`OLMo`), 01.AI (`Yi`), OpenBMB (`MiniCPM`), HuggingFace (`SmolLM`), TII (`Falcon-3`), BigCode (`StarCoder2`), AI21 (`Jamba`), StepFun, InternLM, Baichuan, Nous (`Hermes`), and more.
+1. **100% Self-Contained Zero-Download Binary (`~23 MB` standalone)** — Embeds all 32 compressed official vocabularies (`crates/anytok-core/vocabs/*.ezbpe`, 4,213,960 exact BPE/SentencePiece/SuperBPE rules) directly in `.rodata`. Works out of the box on completely air-gapped servers with **zero external downloads**, automatically promoting touched vocabularies into 64-byte aligned POSIX `mmap` tables (`~11.5 µs` subsequent loads).
+2. **498 Models & 100% OpenRouter Catalog Coverage (`473 / 473` models, [`docs/OPENROUTER_CATALOG.md`](./docs/OPENROUTER_CATALOG.md))** — Covers every active OpenRouter model, routing alias (`~openai/...`, `~google/...`, `openrouter/auto`), and modifier (`:batch`, `:free`, `:tee`, `:online`, `:nitro`, `:floor`, `:extended`) across OpenAI (`GPT-4o/4.1/5/6`, `o1/o3/o4`, `GPT-4/3.5`, `gpt-oss`, `GPT-2`), Anthropic (`Claude 3.5/4/4.5/5/5.5`), Google (`Gemini 2.5/3/4`, `Gemma 2/3/4`), DeepSeek (`V4-Pro`, `V4.1-Flash`, `V3.2`, `R1`), Alibaba (`Qwen 2.5/3/3.8/4`), Meta (`Llama 2/3.1/3.3/4`, `Muse`), Mistral (`Large 4`, `Medium 3.5`, `Pixtral`, `Codestral`, `Mistral-7B-v0.3`, `Mixtral`), Moonshot (`Kimi K2/K2.5/K3/K3.1`), Z.ai (`GLM-4.5/4.6/4.7/5.2/5.3/5.4`), Thinking Machines (`Inkling 1 & 2`), Motif (`Motif-3` SuperBPE-220k), Amazon (`Nova`, `Ergo`), Recursive (`Flint`), xAI (`Grok 3/4/4.7`), Cohere (`Command-R/A`), MiniMax (`M1/M3/M4`), Microsoft (`Phi-4`), NVIDIA (`Nemotron`), Perplexity (`Sonar`), Xiaomi (`MiMo`), ByteDance (`Seed/UI-TARS`), Tencent (`Hunyuan/HY4`), InclusionAI (`Ling`), Liquid (`LFM`), Upstage (`Solar`), Baidu (`ERNIE`), IBM (`Granite`), AllenAI (`OLMo`), 01.AI (`Yi`), OpenBMB (`MiniCPM`), HuggingFace (`SmolLM`), TII (`Falcon-3`), BigCode (`StarCoder2`), StepFun, Reka, Reflection, Nous (`Hermes`), and more.
 3. **Prompt X-Ray (`anytok xray`)** — Decomposes any OpenAI, Anthropic, or Gemini JSON request into `System`, `MCP / Tools` (ranked heaviest-first), `Images`, `PDFs`, `Audio/Video`, `History`, and `Framing Overhead`, with automatic SIMD lints for **Prompt-Cache Busters** (dynamic ISO timestamps/UUIDs in system prompts) and oversized images.
 4. **1 Payload → 20 Flagship or All 351 Models Matrix (`anytok compare [--all]`)** — Compares exact model-specific multimodal token counts, context window %, and cached/uncached costs across providers in microseconds.
 5. **Coding Agent & MCP Context Auditor (`anytok audit`)** — Scans any repository (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules`, `SKILL.md`, `mcp.json`) to measure how much of your context window is burned on **Turn 0 before typing "Hello"**.
@@ -61,7 +62,7 @@ Measured on an AMD Ryzen 9 8945H (16 threads, AVX2, standalone Fat-LTO binary):
 
 ---
 
-## 222 / 222 Official Ground-Truth Certification (37 Repositories, 50 Families)
+## 294 / 294 Official Ground-Truth Certification (49 Repositories, 32 Vocabularies)
 
 Every row below was tested directly against its **official upstream reference library** (`tiktoken`, Moonshot `tokenization_kimi.py`, or Hugging Face `tokenizers 1.0` `CompiledTokenizer` loaded from the official Hugging Face repository's `tokenizer.json`). Format: `anytok / official (diff)`.
 

@@ -53,6 +53,13 @@ pub enum TokenizerFamily {
     LfmBpe,
     MiniCpmBpe,
     LingBpe,
+    Llama2SentencePiece,
+    MistralSentencePiece,
+    Glm4Bpe,
+    Inkling2Bpe,
+    MotifBpe,
+    ErgoSentencePiece,
+    FlintBpe,
 }
 
 impl TokenizerFamily {
@@ -85,30 +92,44 @@ impl TokenizerFamily {
             Self::LfmBpe => 24,
             Self::MiniCpmBpe => 25,
             Self::LingBpe => 26,
+            Self::Llama2SentencePiece => 27,
+            Self::MistralSentencePiece => 28,
+            Self::Glm4Bpe => 29,
+            Self::Inkling2Bpe => 30,
+            Self::MotifBpe => 31,
+            Self::ErgoSentencePiece => 32,
+            Self::FlintBpe => 33,
         }
     }
 
     #[inline(always)]
     pub const fn pretok_mode(self) -> PretokMode {
         match self {
-            Self::O200kBase | Self::ClaudeBpe | Self::Llama4Bpe | Self::MiniMaxBpe => {
-                PretokMode::OpenAiO200k
-            }
+            Self::O200kBase
+            | Self::ClaudeBpe
+            | Self::Llama4Bpe
+            | Self::MiniMaxBpe
+            | Self::Inkling2Bpe
+            | Self::FlintBpe => PretokMode::OpenAiO200k,
+            Self::MotifBpe => PretokMode::SuperBpeO200k,
             Self::Cl100kBase
             | Self::Llama3Bpe
             | Self::GlmBpe
+            | Self::Glm4Bpe
             | Self::LfmBpe
             | Self::MiniCpmBpe => PretokMode::Cl100kLlama3,
             Self::QwenBpe | Self::HunyuanBpe | Self::LingBpe => PretokMode::Qwen,
             Self::MistralTekken => PretokMode::MistralTekken,
             Self::DeepSeekBpe => PretokMode::DeepSeekV3,
             Self::KimiTiktoken => PretokMode::Kimi,
-            Self::GeminiSentencePiece | Self::YiSentencePiece | Self::ErnieSentencePiece => {
-                PretokMode::SentencePiece
-            }
-            Self::GrokSentencePiece | Self::SolarSentencePiece => {
-                PretokMode::SentencePiecePrepend
-            }
+            Self::GeminiSentencePiece
+            | Self::ErgoSentencePiece
+            | Self::YiSentencePiece
+            | Self::ErnieSentencePiece => PretokMode::SentencePiece,
+            Self::GrokSentencePiece
+            | Self::SolarSentencePiece
+            | Self::Llama2SentencePiece
+            | Self::MistralSentencePiece => PretokMode::SentencePiecePrepend,
             Self::Gpt2R50k | Self::GraniteBpe => PretokMode::Gpt2ByteLevel,
             Self::CohereBpe | Self::StarCoderBpe | Self::SmolLmBpe => PretokMode::Gpt2SingleDigit,
             Self::Falcon3Bpe => PretokMode::Falcon3,
@@ -144,6 +165,13 @@ impl TokenizerFamily {
             Self::LfmBpe => Some(("lfm2.anytokbpe", "lfm2_tokenizer.json", false)),
             Self::MiniCpmBpe => Some(("minicpm5.anytokbpe", "minicpm5_tokenizer.json", false)),
             Self::LingBpe => Some(("ling.anytokbpe", "ling_tokenizer.json", false)),
+            Self::Llama2SentencePiece => Some(("llama2_sp.anytokbpe", "llama2_sp_tokenizer.json", false)),
+            Self::MistralSentencePiece => Some(("mistral_v3_sp.anytokbpe", "mistral_v3_sp_tokenizer.json", false)),
+            Self::Glm4Bpe => Some(("glm4.anytokbpe", "glm4_tokenizer.json", false)),
+            Self::Inkling2Bpe => Some(("inkling2.anytokbpe", "inkling2_tokenizer.json", false)),
+            Self::MotifBpe => Some(("motif3.anytokbpe", "motif3_tokenizer.json", false)),
+            Self::ErgoSentencePiece => Some(("ergo.anytokbpe", "ergo_tokenizer.json", false)),
+            Self::FlintBpe => Some(("flint.anytokbpe", "flint_tokenizer.json", false)),
         }
     }
 
@@ -177,6 +205,13 @@ impl TokenizerFamily {
             Self::LfmBpe => Some(include_bytes!("../vocabs/lfm2.ezbpe")),
             Self::MiniCpmBpe => Some(include_bytes!("../vocabs/minicpm5.ezbpe")),
             Self::LingBpe => Some(include_bytes!("../vocabs/ling.ezbpe")),
+            Self::Llama2SentencePiece => Some(include_bytes!("../vocabs/llama2_sp.ezbpe")),
+            Self::MistralSentencePiece => Some(include_bytes!("../vocabs/mistral_v3_sp.ezbpe")),
+            Self::Glm4Bpe => Some(include_bytes!("../vocabs/glm4.ezbpe")),
+            Self::Inkling2Bpe => Some(include_bytes!("../vocabs/inkling2.ezbpe")),
+            Self::MotifBpe => Some(include_bytes!("../vocabs/motif3.ezbpe")),
+            Self::ErgoSentencePiece => Some(include_bytes!("../vocabs/ergo.ezbpe")),
+            Self::FlintBpe => Some(include_bytes!("../vocabs/flint.ezbpe")),
         }
     }
 }
@@ -630,6 +665,51 @@ impl FlatRankTable {
         Self::from_hf_tokenizer_json_str(&raw, table_id)
     }
 
+    /// Compresses this `FlatRankTable` into a compact self-contained `EZBP01` zlib blob.
+    pub fn to_ezbpe_bytes(&self) -> Vec<u8> {
+        let cap = self.mask + 1;
+        let slots = unsafe { std::slice::from_raw_parts(self.slots_ptr, cap) };
+        let lengths = unsafe { std::slice::from_raw_parts(self.lengths_ptr, cap) };
+        let slab = unsafe { std::slice::from_raw_parts(self.slab_ptr, self.slab_len) };
+
+        let mut entries: Vec<(u32, &[u8])> = Vec::with_capacity(self.entry_count);
+        for i in 0..cap {
+            let s = slots[i];
+            if s.rank != EMPTY_RANK {
+                let off = s.offset as usize;
+                let len = lengths[i] as usize;
+                entries.push((s.rank, &slab[off..off + len]));
+            }
+        }
+        entries.sort_unstable_by_key(|&(r, _)| r);
+
+        let mut raw = Vec::with_capacity(17 + self.slab_len + entries.len() * 3);
+        raw.extend_from_slice(b"EZBP01");
+        raw.push(self.table_id);
+        let mut flags = 0u8;
+        if self.is_exact_vocab {
+            flags |= FLAG_EXACT_VOCAB;
+        }
+        if self.is_char_level_sp {
+            flags |= FLAG_CHAR_LEVEL_SP;
+        }
+        raw.push(flags);
+        raw.push(self.detected_mode as u8);
+        raw.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        raw.extend_from_slice(&(self.slab_len as u32).to_le_bytes());
+
+        let mut prev_rank = 0u32;
+        for (rank, tok) in entries {
+            let delta = rank.saturating_sub(prev_rank);
+            prev_rank = rank;
+            write_leb128_u32(&mut raw, delta);
+            write_leb128_u32(&mut raw, tok.len() as u32);
+            raw.extend_from_slice(tok);
+        }
+
+        miniz_oxide::deflate::compress_to_vec_zlib(&raw, 9)
+    }
+
     /// Decompresses an embedded `.ezbpe` binary vocabulary directly from `.rodata` in pure Rust!
     pub fn from_ezbpe_bytes(compressed: &[u8]) -> Result<Self, String> {
         let raw = miniz_oxide::inflate::decompress_to_vec_zlib(compressed)
@@ -826,6 +906,21 @@ fn parse_sp_hex_byte_token(s: &str) -> Option<u8> {
 }
 
 #[inline(always)]
+fn write_leb128_u32(out: &mut Vec<u8>, mut val: u32) {
+    loop {
+        let mut b = (val & 0x7F) as u8;
+        val >>= 7;
+        if val != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+#[inline(always)]
 fn read_leb128_u32(buf: &[u8], mut pos: usize) -> Result<(u32, usize), String> {
     let mut val = 0u32;
     let mut shift = 0u32;
@@ -845,14 +940,16 @@ fn read_leb128_u32(buf: &[u8], mut pos: usize) -> Result<(u32, usize), String> {
 
 /// Automatically infers the exact `PretokMode` DFA from any Hugging Face `tokenizer.json` structure!
 fn detect_hf_pretok_mode(root: &Value, norm_str: &str, is_sp: bool) -> PretokMode {
+    let pt_str = root.get("pre_tokenizer").map(Value::to_string).unwrap_or_default();
     if is_sp {
-        if norm_str.contains("\"Prepend\"") {
+        if norm_str.contains("\"Prepend\"")
+            || (pt_str.contains("prepend_scheme") && !pt_str.contains("\"never\""))
+        {
             return PretokMode::SentencePiecePrepend;
         }
         return PretokMode::SentencePiece;
     }
 
-    let pt_str = root.get("pre_tokenizer").map(Value::to_string).unwrap_or_default();
     if pt_str.contains("4e00") || pt_str.contains("u4e00") {
         PretokMode::DeepSeekV3
     } else if pt_str.contains("&&[^\\\\p{Han}]") || pt_str.contains("&&[^\\p{Han}]") {
@@ -863,6 +960,8 @@ fn detect_hf_pretok_mode(root: &Value, norm_str: &str, is_sp: bool) -> PretokMod
         || pt_str.contains("\"individual_digits\": true")
     {
         PretokMode::Gpt2SingleDigit
+    } else if pt_str.contains("(?: ") {
+        PretokMode::SuperBpeO200k
     } else if pt_str.contains("\\p{Lu}") || pt_str.contains("\\\\p{Lu}") {
         if pt_str.contains("{1,3}") {
             PretokMode::OpenAiO200k
@@ -1149,14 +1248,21 @@ fn count_piece_bpe_zero_alloc(table: &FlatRankTable, piece: &[u8]) -> usize {
         return count;
     }
 
-    // 4. Long piece windowing (> 192 bytes continuous non-space blob)
+    // 4. Long piece windowing (> 192 bytes continuous blob or SuperBPE multi-word sentence)
     let count = if len > MAX_STACK_BPE_LEN {
         let mut total = 0usize;
         let mut offset = 0usize;
         while offset < len {
-            let mut end = (offset + 144).min(len);
-            while end < len && (piece[end] & 0xC0) == 0x80 {
-                end += 1;
+            let mut end = (offset + 160).min(len);
+            if end < len {
+                // Prefer splitting at a space boundary so SuperBPE word boundaries stay clean
+                if let Some(sp) = piece[offset + 64..end].iter().rposition(|&b| b == b' ') {
+                    end = offset + 64 + sp;
+                } else {
+                    while end < len && (piece[end] & 0xC0) == 0x80 {
+                        end += 1;
+                    }
+                }
             }
             total += run_stack_bpe_merge(table, &piece[offset..end]);
             offset = end;
@@ -1377,8 +1483,8 @@ fn init_sentencepiece_unicode_nodes(
 // ============================================================================
 
 static GLOBAL_O200K_TABLE: OnceLock<FlatRankTable> = OnceLock::new();
-static FAMILY_EXACT_TABLES: [OnceLock<Option<FlatRankTable>>; 32] =
-    [const { OnceLock::new() }; 32];
+static FAMILY_EXACT_TABLES: [OnceLock<Option<FlatRankTable>>; 64] =
+    [const { OnceLock::new() }; 64];
 
 pub fn anytok_cache_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache").join("anytok"))
@@ -1623,6 +1729,13 @@ pub fn preload_all_exact_tables() {
         TokenizerFamily::LfmBpe,
         TokenizerFamily::MiniCpmBpe,
         TokenizerFamily::LingBpe,
+        TokenizerFamily::Llama2SentencePiece,
+        TokenizerFamily::MistralSentencePiece,
+        TokenizerFamily::Glm4Bpe,
+        TokenizerFamily::Inkling2Bpe,
+        TokenizerFamily::MotifBpe,
+        TokenizerFamily::ErgoSentencePiece,
+        TokenizerFamily::FlintBpe,
     ] {
         let _ = exact_table_for_family(fam);
     }
@@ -1766,9 +1879,12 @@ fn adjust_for_tokenizer_family(
     let scaled = match family {
         TokenizerFamily::O200kBase
         | TokenizerFamily::Llama4Bpe
-        | TokenizerFamily::MiniMaxBpe => normalized_o200k,
+        | TokenizerFamily::MiniMaxBpe
+        | TokenizerFamily::Inkling2Bpe => normalized_o200k,
+        TokenizerFamily::MotifBpe => normalized_o200k * 0.85,
         TokenizerFamily::Cl100kBase
         | TokenizerFamily::GlmBpe
+        | TokenizerFamily::Glm4Bpe
         | TokenizerFamily::LfmBpe
         | TokenizerFamily::MiniCpmBpe => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
@@ -1779,13 +1895,16 @@ fn adjust_for_tokenizer_family(
             normalized_o200k * (1.082 + 0.06 * punct_ratio)
         }
         TokenizerFamily::GeminiSentencePiece
+        | TokenizerFamily::ErgoSentencePiece
         | TokenizerFamily::CohereBpe => normalized_o200k * 0.972,
         TokenizerFamily::YiSentencePiece
         | TokenizerFamily::ErnieSentencePiece
         | TokenizerFamily::GrokSentencePiece
         | TokenizerFamily::SolarSentencePiece => normalized_o200k * 1.035,
+        TokenizerFamily::Llama2SentencePiece
+        | TokenizerFamily::MistralSentencePiece => normalized_o200k * 1.15,
         TokenizerFamily::Llama3Bpe => normalized_o200k * 1.015,
-        TokenizerFamily::DeepSeekBpe => {
+        TokenizerFamily::DeepSeekBpe | TokenizerFamily::FlintBpe => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.018 - 0.10 * non_ascii_ratio).max(0.82)
         }

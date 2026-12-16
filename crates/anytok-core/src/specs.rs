@@ -163,7 +163,7 @@ pub struct ModelRegistry {
 impl ModelRegistry {
     pub fn embedded() -> Self {
         let mut reg = Self {
-            models: Vec::with_capacity(384),
+            models: Vec::with_capacity(512),
             lookup: FxHashMap::default(),
         };
 
@@ -223,20 +223,62 @@ impl ModelRegistry {
         }
     }
 
-    /// O(1) lookup with smart prefix fallback for dated OpenRouter slugs (e.g. `openai/gpt-4o-2025-05-01`).
+    /// O(1) lookup with exact tag support (`:batch`, `:free`, `:tee`), multi-gateway prefix
+    /// normalization (`openrouter/`, `ollama/`, `groq/`, `bedrock/`, `vertex_ai/`, `together_ai/`),
+    /// and smart prefix fallback for dated slugs (e.g. `openai/gpt-4o-2026-01-01`).
     pub fn resolve(&self, model_name: &str) -> Option<&ModelSpec> {
         let norm = model_name.trim().to_ascii_lowercase();
-        // Strip `:free` or `:extended` OpenRouter routing suffixes
-        let clean = norm.split_once(':').map_or(norm.as_str(), |(base, _)| base);
+        if norm.is_empty() {
+            return None;
+        }
+
+        // 1. Exact primary ID or alias hit (preserves `:batch`, `:free`, `:tee`, and `openrouter/*`)
+        if let Some(&idx) = self.lookup.get(&norm) {
+            return Some(&self.models[idx]);
+        }
+
+        // 2. Strip common multi-gateway routing prefixes if present
+        let stripped_gw = [
+            "openrouter/",
+            "ollama_chat/",
+            "ollama/",
+            "groq/",
+            "together_ai/",
+            "fireworks_ai/accounts/fireworks/models/",
+            "fireworks_ai/",
+            "bedrock/",
+            "vertex_ai/",
+            "azure/",
+        ]
+        .into_iter()
+        .find_map(|pfx| norm.strip_prefix(pfx))
+        .unwrap_or(norm.as_str());
+
+        if let Some(&idx) = self.lookup.get(stripped_gw) {
+            return Some(&self.models[idx]);
+        }
+
+        // 3. Strip OpenRouter routing suffixes (`:free`, `:extended`, `:online`, `:nitro`, `:floor`, `:batch`, `:tee`)
+        let clean = stripped_gw
+            .split_once(':')
+            .map_or(stripped_gw, |(base, _)| base);
 
         if let Some(&idx) = self.lookup.get(clean) {
             return Some(&self.models[idx]);
         }
 
-        // Prefix match fallback (longest matching registered ID or alias)
+        // 4. Strip leading `~` dynamic OpenRouter alias prefix if present
+        let no_tilde = clean.trim_start_matches('~');
+        if no_tilde != clean
+            && let Some(&idx) = self.lookup.get(no_tilde)
+        {
+            return Some(&self.models[idx]);
+        }
+
+        // 5. Prefix match fallback (longest matching registered ID or alias)
         self.lookup
             .iter()
-            .filter(|(k, _)| clean.starts_with(k.as_str()))
+            .filter(|(k, _)| no_tilde.starts_with(k.as_str()))
             .max_by_key(|(k, _)| k.len())
             .map(|(_, &idx)| &self.models[idx])
     }

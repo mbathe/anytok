@@ -425,6 +425,8 @@ pub enum PretokMode {
     Gpt2SingleDigit = 9,
     /// `TII Falcon-3` (`Punctuation(Contiguous)` + `Gpt2ByteLevel` + `Digits(individual_digits=true)`)
     Falcon3 = 10,
+    /// `Motif-3` SuperBPE (`o200k` with space-chained multi-word phrases `(?: [Lu*Ll+])*`)
+    SuperBpeO200k = 11,
 }
 
 impl PretokMode {
@@ -441,13 +443,18 @@ impl PretokMode {
             8 => Self::Gpt2ByteLevel,
             9 => Self::Gpt2SingleDigit,
             10 => Self::Falcon3,
+            11 => Self::SuperBpeO200k,
             _ => Self::OpenAiO200k,
         }
     }
     #[inline(always)]
     const fn max_digits(self) -> usize {
         match self {
-            Self::OpenAiO200k | Self::Cl100kLlama3 | Self::DeepSeekV3 | Self::Kimi => 3,
+            Self::OpenAiO200k
+            | Self::SuperBpeO200k
+            | Self::Cl100kLlama3
+            | Self::DeepSeekV3
+            | Self::Kimi => 3,
             Self::Gpt2ByteLevel => usize::MAX,
             Self::Qwen
             | Self::MistralTekken
@@ -462,7 +469,7 @@ impl PretokMode {
     const fn splits_camelcase(self) -> bool {
         matches!(
             self,
-            Self::OpenAiO200k | Self::MistralTekken | Self::Kimi
+            Self::OpenAiO200k | Self::SuperBpeO200k | Self::MistralTekken | Self::Kimi
         )
     }
 
@@ -471,6 +478,7 @@ impl PretokMode {
         matches!(
             self,
             Self::OpenAiO200k
+                | Self::SuperBpeO200k
                 | Self::Cl100kLlama3
                 | Self::Qwen
                 | Self::Kimi
@@ -914,7 +922,7 @@ where
             if b == b' ' && i + 1 < len {
                 let nb = bytes[i + 1];
                 if nb.is_ascii_alphabetic() {
-                    i = scan_ascii_word(bytes, i + 1, camel, contr);
+                    i = scan_ascii_word_mode(bytes, i + 1, mode, camel, contr);
                     on_piece(&bytes[start..i]);
                     continue;
                 }
@@ -924,7 +932,8 @@ where
                     while i < len && is_ascii_punct_or_sym(bytes[i]) {
                         i += 1;
                     }
-                    while i < len
+                    while mode != PretokMode::SuperBpeO200k
+                        && i < len
                         && (bytes[i] == b'\r'
                             || bytes[i] == b'\n'
                             || (mode == PretokMode::MistralTekken && bytes[i] == b'/'))
@@ -960,7 +969,7 @@ where
         // 4. ASCII Word
         if b.is_ascii_alphabetic() {
             let start = i;
-            i = scan_ascii_word(bytes, i, camel, contr);
+            i = scan_ascii_word_mode(bytes, i, mode, camel, contr);
             on_piece(&bytes[start..i]);
             continue;
         }
@@ -984,9 +993,12 @@ where
         if i + 1 < len && bytes[i + 1].is_ascii_alphabetic() {
             // Note: DeepSeek's `[ascii_punct][A-Za-z]+` does NOT attach trailing contractions,
             // while OpenAI/Llama/Qwen/Mistral `[^\r\n\p{L}\p{N}]?\p{L}+` does!
-            let word_contr =
-                contr && matches!(mode, PretokMode::OpenAiO200k | PretokMode::Kimi);
-            i = scan_ascii_word(bytes, i + 1, camel, word_contr);
+            let word_contr = contr
+                && matches!(
+                    mode,
+                    PretokMode::OpenAiO200k | PretokMode::SuperBpeO200k | PretokMode::Kimi
+                );
+            i = scan_ascii_word_mode(bytes, i + 1, mode, camel, word_contr);
             on_piece(&bytes[start..i]);
             continue;
         }
@@ -995,7 +1007,8 @@ where
         while i < len && is_ascii_punct_or_sym(bytes[i]) {
             i += 1;
         }
-        while i < len
+        while mode != PretokMode::SuperBpeO200k
+            && i < len
             && (bytes[i] == b'\r'
                 || bytes[i] == b'\n'
                 || (mode == PretokMode::MistralTekken && bytes[i] == b'/'))
@@ -1010,19 +1023,19 @@ where
 /// enforcing `o200k_base` / `Tekken` camelCase boundary (`Ll -> Lu` stops!) when `camel == true`,
 /// and consuming optional trailing `'s`/`'t`/`'re`/`'ve`/`'m`/`'ll`/`'d` in `o200k_base`.
 #[inline(always)]
-fn scan_ascii_word(bytes: &[u8], pos: usize, camel: bool, o200k_trailing_contr: bool) -> usize {
+fn scan_ascii_word_core(bytes: &[u8], pos: usize, camel: bool) -> (usize, bool) {
     let len = bytes.len();
     let mut i = pos;
+    let mut seen_lower = bytes[i].is_ascii_lowercase();
     if !camel {
         i += 1;
         while i < len && bytes[i].is_ascii_alphabetic() {
+            if bytes[i].is_ascii_lowercase() {
+                seen_lower = true;
+            }
             i += 1;
         }
     } else {
-        // Branch A: `Lu* Ll+` (0+ uppercase followed by 1+ lowercase)
-        // Branch B: `Lu+ Ll*` (1+ uppercase followed by 0+ lowercase)
-        // Combined invariant: once we see a lowercase ASCII byte, any SUBSEQUENT uppercase byte ends the word!
-        let mut seen_lower = bytes[i].is_ascii_lowercase();
         i += 1;
         while i < len && bytes[i].is_ascii_alphabetic() {
             let is_up = bytes[i].is_ascii_uppercase();
@@ -1033,6 +1046,34 @@ fn scan_ascii_word(bytes: &[u8], pos: usize, camel: bool, o200k_trailing_contr: 
                 seen_lower = true;
             }
             i += 1;
+        }
+    }
+    (i, seen_lower)
+}
+
+#[inline(always)]
+fn scan_ascii_word_mode(
+    bytes: &[u8],
+    pos: usize,
+    mode: PretokMode,
+    camel: bool,
+    o200k_trailing_contr: bool,
+) -> usize {
+    let len = bytes.len();
+    let (mut i, first_has_lower) = scan_ascii_word_core(bytes, pos, camel);
+
+    if mode == PretokMode::SuperBpeO200k {
+        while i + 1 < len && bytes[i] == b' ' && bytes[i + 1].is_ascii_alphabetic() {
+            let next_starts_upper = bytes[i + 1].is_ascii_uppercase();
+            let (next_end, next_has_lower) = scan_ascii_word_core(bytes, i + 1, true);
+            if first_has_lower {
+                if !next_has_lower {
+                    break;
+                }
+            } else if !next_starts_upper {
+                break;
+            }
+            i = next_end;
         }
     }
 
@@ -1253,7 +1294,8 @@ where
                                 break;
                             }
                         }
-                        while i < len
+                        while mode != PretokMode::SuperBpeO200k
+                            && i < len
                             && (matches!(bytes[i], b'\r' | b'\n')
                                 || (mode == PretokMode::MistralTekken && bytes[i] == b'/'))
                         {
@@ -1378,7 +1420,8 @@ where
                         break;
                     }
                 }
-                while i < len
+                while mode != PretokMode::SuperBpeO200k
+                    && i < len
                     && (matches!(bytes[i], b'\r' | b'\n')
                         || (mode == PretokMode::MistralTekken && bytes[i] == b'/'))
                 {
@@ -1391,17 +1434,17 @@ where
 }
 
 #[inline]
-fn scan_unicode_word(
+fn scan_unicode_word_core(
     bytes: &[u8],
     pos: usize,
     first_kind: CpKind,
     first_w: usize,
     mode: PretokMode,
     camel: bool,
-) -> usize {
+) -> (usize, bool) {
     let len = bytes.len();
     let mut i = pos + first_w;
-    let mut seen_lower = first_kind == CpKind::LetterLowerOrOther;
+    let mut seen_lower = first_kind != CpKind::LetterUpper;
 
     while i < len {
         let (c2, w2) = decode_utf8_at(bytes, i);
@@ -1412,14 +1455,52 @@ fn scan_unicode_word(
         if camel && seen_lower && k2 == CpKind::LetterUpper {
             break;
         }
-        if k2 == CpKind::LetterLowerOrOther {
+        if k2 != CpKind::LetterUpper {
             seen_lower = true;
         }
         i += w2;
     }
+    (i, seen_lower)
+}
 
-    if matches!(mode, PretokMode::OpenAiO200k | PretokMode::Kimi)
-        && i + 1 < len
+#[inline]
+fn scan_unicode_word(
+    bytes: &[u8],
+    pos: usize,
+    first_kind: CpKind,
+    first_w: usize,
+    mode: PretokMode,
+    camel: bool,
+) -> usize {
+    let len = bytes.len();
+    let (mut i, first_has_lower) =
+        scan_unicode_word_core(bytes, pos, first_kind, first_w, mode, camel);
+
+    if mode == PretokMode::SuperBpeO200k {
+        while i + 1 < len && bytes[i] == b' ' {
+            let (ncp, nw) = decode_utf8_at(bytes, i + 1);
+            let nk = classify_cp(ncp);
+            if !nk.is_any_letter(mode) {
+                break;
+            }
+            let next_starts_upper = nk == CpKind::LetterUpper;
+            let (next_end, next_has_lower) =
+                scan_unicode_word_core(bytes, i + 1, nk, nw, mode, true);
+            if first_has_lower {
+                if !next_has_lower {
+                    break;
+                }
+            } else if !next_starts_upper {
+                break;
+            }
+            i = next_end;
+        }
+    }
+
+    if matches!(
+        mode,
+        PretokMode::OpenAiO200k | PretokMode::SuperBpeO200k | PretokMode::Kimi
+    ) && i + 1 < len
         && bytes[i] == b'\''
     {
         if let Some(clen) = match_ascii_contraction(bytes, i) {
