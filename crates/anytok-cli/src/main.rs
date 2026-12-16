@@ -10,9 +10,12 @@ use std::time::Instant;
 
 use anytok_core::{
     CompatibilityStatus, CostOptions, FitOptions, FlatRankTable, NormalizedPayload,
-    TokenizerFamily, WarningSeverity, bpe::anytok_cache_dir, compare, count, count_text_tokens,
-    fit_json_payload, global_bpe_table, global_registry, inspect_image_base64_or_data_uri,
-    simd::scan_text_stats, version, xray,
+    TokenizerFamily, WarningSeverity,
+    bpe::{anytok_cache_dir, preload_all_exact_tables},
+    compare, count, count_text_tokens, fit_json_payload, global_bpe_table, global_registry,
+    inspect_image_base64_or_data_uri,
+    simd::{is_pure_ascii_simd, scan_text_stats},
+    version, xray,
 };
 use serde_json::{Value, json};
 
@@ -215,9 +218,8 @@ fn cmd_count(args: &[String]) -> Result<(), String> {
     let flags = parse_flags(args)?;
     let raw = read_input_source(flags.positional.as_deref())?;
 
-    // Warm global tables once so timed latency reflects pure engine execution
-    let _ = global_bpe_table();
-    let _ = anytok_core::bpe::global_deepseek_table();
+    // Warm global tables once via zero-copy mmap (~10 µs) so timed latency reflects pure engine execution
+    preload_all_exact_tables();
     let _ = global_registry();
 
     if flags.raw_text {
@@ -890,27 +892,50 @@ fn call_openrouter_probe(api_key: &str, body: &Value) -> Result<usize, String> {
 // ============================================================================
 
 fn cmd_bench(_args: &[String]) -> Result<(), String> {
-    let _ = global_bpe_table();
+    let t_mmap = Instant::now();
+    preload_all_exact_tables();
+    let mmap_us = t_mmap.elapsed().as_secs_f64() * 1e6;
     let _ = global_registry();
 
     println!("\n{BOLD}{CYAN}ANYTOK PERFORMANCE BENCHMARK SUITE{RESET}");
     #[cfg(target_arch = "x86_64")]
     println!(
-        "  {DIM}Hardware Dispatch: AVX2 = {}, SSE4.2 = {}, Rayon Threads = {}{RESET}",
+        "  {DIM}Hardware Dispatch: AVX2 = {}, AVX-512F = {}, Rayon Threads = {}{RESET}",
         std::arch::is_x86_feature_detected!("avx2"),
-        std::arch::is_x86_feature_detected!("sse4.2"),
+        std::arch::is_x86_feature_detected!("avx512f"),
         rayon::current_num_threads()
     );
     println!("{DIM}──────────────────────────────────────────────────────────────────────────────────{RESET}");
+    println!(
+        "  0. {BOLD}Zero-Copy POSIX `mmap` Cold Load (7 vocabs){RESET} {:>7.1} µs     (~1.2M BPE rules mapped!)",
+        mmap_us
+    );
 
-    // Benchmark 1: SIMD Text Classification Scan (1 MB buffer)
+    // Benchmark 1: SIMD Pure-ASCII Check + Byte-Class Scanner (1 MB buffer)
+    let ascii_1mb = "pub async fn process_request(ctx: &Context, payload: &[u8]) -> Result<Response, Error> {\n    let count = anytok::count(payload, \"openai/gpt-4o\")?;\n    Ok(Response::new(count, 200))\n}\n".repeat(5600);
+    let iters_asc = 800;
+    let t_asc = Instant::now();
+    let mut sink = 0usize;
+    for _ in 0..iters_asc {
+        let ok = std::hint::black_box(is_pure_ascii_simd(std::hint::black_box(
+            ascii_1mb.as_bytes(),
+        )));
+        sink ^= usize::from(ok);
+    }
+    let asc_gbps =
+        ((ascii_1mb.len() * iters_asc) as f64) / t_asc.elapsed().as_secs_f64() / 1e9;
+    println!(
+        "  1. {BOLD}SIMD 4x-Unrolled ASCII Fast-Gate (1 MB){RESET}   {:>8.2} GB/s   ({:.1} µs / MB)",
+        asc_gbps,
+        (t_asc.elapsed().as_secs_f64() / iters_asc as f64) * 1e6
+    );
+
     let sample_unit = "pub async fn process_request(ctx: &Context, payload: &[u8]) -> Result<Response, Error> {\n    // Vérification ultra-rapide des tokens et du cache L1\n    let count = anytok::count(payload, \"openai/gpt-4o\")?;\n    Ok(Response::new(count, 200))\n}\n";
     let text_1mb = sample_unit.repeat(4400); // ~1.05 MB
     let bytes_1mb = text_1mb.as_bytes();
 
     let iters_simd = 400;
     let t0 = Instant::now();
-    let mut sink = 0usize;
     for _ in 0..iters_simd {
         let st = std::hint::black_box(scan_text_stats(std::hint::black_box(bytes_1mb)));
         sink ^= st.utf8_codepoints;
@@ -918,7 +943,7 @@ fn cmd_bench(_args: &[String]) -> Result<(), String> {
     let dt_simd = t0.elapsed().as_secs_f64();
     let simd_gbps = ((bytes_1mb.len() * iters_simd) as f64) / dt_simd / 1e9;
     println!(
-        "  1. {BOLD}SIMD AVX2 Byte-Class Scanner (1 MB){RESET}       {:>8.2} GB/s   ({:.1} µs / MB)",
+        "  2. {BOLD}SIMD AVX2 UTF-8 & Code Classifier (1 MB){RESET}  {:>8.2} GB/s   ({:.1} µs / MB)",
         simd_gbps,
         (dt_simd / iters_simd as f64) * 1e6
     );
@@ -938,7 +963,7 @@ fn cmd_bench(_args: &[String]) -> Result<(), String> {
     }
     let ns_per_img = (t1.elapsed().as_secs_f64() * 1e9) / (iters_img as f64);
     println!(
-        "  2. {BOLD}Zero-Copy 8 MB 4K Image Data-URI Parse{RESET}    {:>8.1} ns     (0 heap allocs!)",
+        "  3. {BOLD}Zero-Copy 8 MB 4K Image Data-URI Parse{RESET}    {:>8.1} ns     (0 heap allocs!)",
         ns_per_img
     );
 
@@ -958,7 +983,7 @@ fn cmd_bench(_args: &[String]) -> Result<(), String> {
     let us_4k = (t2.elapsed().as_secs_f64() * 1e6) / (iters_4k as f64);
     let mtok_sec_st = ((tok_4k * iters_4k) as f64) / t2.elapsed().as_secs_f64() / 1e6;
     println!(
-        "  3. {BOLD}4 KB Prompt BPE Count (1 thread, L1 hit){RESET}  {:>8.2} µs     ({:.1}M tokens/sec)",
+        "  4. {BOLD}4 KB Prompt BPE Count (1 thread, L1 hit){RESET}  {:>8.2} µs     ({:.1}M tokens/sec)",
         us_4k, mtok_sec_st
     );
 
@@ -978,8 +1003,28 @@ fn cmd_bench(_args: &[String]) -> Result<(), String> {
     let mb_sec_mt = ((bytes_1mb.len() * iters_1m) as f64) / t3.elapsed().as_secs_f64() / (1024.0 * 1024.0);
     let mtok_sec_mt = ((tok_1m * iters_1m) as f64) / t3.elapsed().as_secs_f64() / 1e6;
     println!(
-        "  4. {BOLD}1 MB Context (~260k tok, Rayon Parallel){RESET}  {:>8.3} ms     ({:.0} MB/s · {:.1}M tok/s)",
+        "  5. {BOLD}1 MB Context (~308k tok, L1+Atomic L2){RESET}    {:>8.3} ms     ({:.0} MB/s · {:.1}M tok/s)",
         ms_1m, mb_sec_mt, mtok_sec_mt
+    );
+
+    // Benchmark 5b: Pure-ASCII 1 MB Source Code (`is_pure_ascii_simd` + ASCII fast-path DFA)
+    let _ = count_text_tokens(&ascii_1mb, TokenizerFamily::O200kBase);
+    let t3_asc = Instant::now();
+    let mut tok_asc_1m = 0usize;
+    for _ in 0..iters_1m {
+        tok_asc_1m = std::hint::black_box(count_text_tokens(
+            std::hint::black_box(&ascii_1mb),
+            TokenizerFamily::O200kBase,
+        ));
+        sink ^= tok_asc_1m;
+    }
+    let ms_asc_1m = (t3_asc.elapsed().as_secs_f64() * 1e3) / (iters_1m as f64);
+    let mb_asc_mt =
+        ((ascii_1mb.len() * iters_1m) as f64) / t3_asc.elapsed().as_secs_f64() / (1024.0 * 1024.0);
+    let mtok_asc_mt = ((tok_asc_1m * iters_1m) as f64) / t3_asc.elapsed().as_secs_f64() / 1e6;
+    println!(
+        "  6. {BOLD}1 MB Pure-ASCII Code (SIMD ASCII DFA){RESET}     {:>8.3} ms     ({:.0} MB/s · {:.1}M tok/s)",
+        ms_asc_1m, mb_asc_mt, mtok_asc_mt
     );
 
     // Benchmark 5: Full Multimodal + 12 MCP Tools `compare()` across ALL 13 Providers
@@ -996,7 +1041,7 @@ fn cmd_bench(_args: &[String]) -> Result<(), String> {
     }
     let us_cmp = (t4.elapsed().as_secs_f64() * 1e6) / (iters_cmp as f64);
     println!(
-        "  5. {BOLD}Full 13-Model Multimodal+MCP `compare()`{RESET}  {:>8.1} µs     (12 tools + 2 imgs + PDF)",
+        "  7. {BOLD}Full 16-Model Multimodal+MCP `compare()`{RESET}  {:>8.1} µs     (12 tools + 2 imgs + PDF)",
         us_cmp
     );
 
@@ -1047,7 +1092,7 @@ fn cmd_models(args: &[String]) -> Result<(), String> {
 }
 
 // ============================================================================
-// 9. `anytok sync` (Download & Compile Official OpenAI + DeepSeek Vocabularies)
+// 9. `anytok sync` (Download & Compile ALL 7 Official Global Vocabularies to `mmap`)
 // ============================================================================
 
 fn cmd_sync(_args: &[String]) -> Result<(), String> {
@@ -1055,49 +1100,113 @@ fn cmd_sync(_args: &[String]) -> Result<(), String> {
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating {}: {e}", dir.display()))?;
 
     println!(
-        "\n{BOLD}{CYAN}ANYTOK VOCABULARY SYNC{RESET} — Cache: {}",
+        "\n{BOLD}{CYAN}ANYTOK UNIVERSAL VOCABULARY SYNC (`ATBPE003` Zero-Copy `mmap`){RESET}\n  Cache Directory: {}",
         dir.display()
     );
+    println!("{DIM}──────────────────────────────────────────────────────────────────────────────────{RESET}");
 
-    // 1. OpenAI o200k_base
-    let o200k_txt = dir.join("o200k_base.tiktoken");
-    let o200k_bin = dir.join("o200k_base.anytokbpe");
-    if !o200k_txt.exists() {
-        println!("  Downloading OpenAI official o200k_base.tiktoken...");
-        run_curl_download(
+    // 1 & 2: OpenAI `.tiktoken` vocabularies (`o200k_base` & `cl100k_base`)
+    for (label, txt_file, bin_file, id, url) in [
+        (
+            "OpenAI o200k_base (GPT-4o/4.1/o3/5)",
+            "o200k_base.tiktoken",
+            "o200k_base.anytokbpe",
+            1u8,
             "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
-            &o200k_txt,
+        ),
+        (
+            "OpenAI cl100k_base (GPT-4/3.5)",
+            "cl100k_base.tiktoken",
+            "cl100k_base.anytokbpe",
+            2u8,
+            "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken",
+        ),
+    ] {
+        let txt_path = dir.join(txt_file);
+        let bin_path = dir.join(bin_file);
+        if !txt_path.exists() {
+            println!("  Downloading {label}...");
+            run_curl_download(url, &txt_path)?;
+        }
+        let t0 = Instant::now();
+        let tbl = FlatRankTable::from_tiktoken_file(&txt_path, id)?;
+        tbl.save_binary_cache(&bin_path)?;
+        println!(
+            "  {GREEN}[ok]{RESET} {:<38} {:>9} entries -> mmap ({:.1} ms)",
+            label,
+            format_num(tbl.entry_count()),
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+
+    // 3..6: Hugging Face `tokenizer.json` (DeepSeek-V3, Qwen-2.5/3, Llama-3.3/4, Google Gemma/Gemini SentencePiece)
+    for (label, json_file, bin_file, id, url) in [
+        (
+            "DeepSeek-V3 / R1 (128k ByteLevel)",
+            "deepseek_v3_tokenizer.json",
+            "deepseek_v3.anytokbpe",
+            6u8,
+            "https://huggingface.co/deepseek-ai/DeepSeek-V3/resolve/main/tokenizer.json",
+        ),
+        (
+            "Qwen 2.5 / Qwen 3 (152k ByteLevel)",
+            "qwen_tokenizer.json",
+            "qwen.anytokbpe",
+            7u8,
+            "https://huggingface.co/Qwen/Qwen2.5-72B-Instruct/resolve/main/tokenizer.json",
+        ),
+        (
+            "Meta Llama 3 / 3.3 / 4 (128k BPE)",
+            "llama3_tokenizer.json",
+            "llama3.anytokbpe",
+            5u8,
+            "https://huggingface.co/unsloth/Llama-3.3-70B-Instruct/resolve/main/tokenizer.json",
+        ),
+        (
+            "Google Gemma / Gemini (256k SP-BPE)",
+            "gemma_sp_tokenizer.json",
+            "gemma_sp.anytokbpe",
+            4u8,
+            "https://huggingface.co/unsloth/gemma-2-9b-it/resolve/main/tokenizer.json",
+        ),
+    ] {
+        let json_path = dir.join(json_file);
+        let bin_path = dir.join(bin_file);
+        if !json_path.exists() {
+            println!("  Downloading {label}...");
+            run_curl_download(url, &json_path)?;
+        }
+        let t0 = Instant::now();
+        let tbl = FlatRankTable::from_hf_tokenizer_json_file(&json_path, id)?;
+        tbl.save_binary_cache(&bin_path)?;
+        println!(
+            "  {GREEN}[ok]{RESET} {:<38} {:>9} entries -> mmap ({:.1} ms)",
+            label,
+            format_num(tbl.entry_count()),
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+
+    // 7: Mistral Tekken (`tekken.json`)
+    let tekken_json = dir.join("mistral_tekken.json");
+    let tekken_bin = dir.join("mistral_tekken.anytokbpe");
+    if !tekken_json.exists() {
+        println!("  Downloading Mistral Tekken (131k Official tekken.json)...");
+        run_curl_download(
+            "https://huggingface.co/mistralai/Mistral-Nemo-Instruct-2407/resolve/main/tekken.json",
+            &tekken_json,
         )?;
     }
-    let t0 = Instant::now();
-    let o200k_table = FlatRankTable::from_tiktoken_file(&o200k_txt, 1)?;
-    o200k_table.save_binary_cache(&o200k_bin)?;
+    let t_tk = Instant::now();
+    let tk_tbl = FlatRankTable::from_mistral_tekken_json_file(&tekken_json, 8)?;
+    tk_tbl.save_binary_cache(&tekken_bin)?;
     println!(
-        "  {GREEN}[ok]{RESET} Compiled o200k_base ({} tokens) -> {} in {:.1} ms",
-        format_num(o200k_table.entry_count()),
-        o200k_bin.display(),
-        t0.elapsed().as_secs_f64() * 1000.0
+        "  {GREEN}[ok]{RESET} {:<38} {:>9} entries -> mmap ({:.1} ms)\n",
+        "Mistral Tekken (131k tekken.json)",
+        format_num(tk_tbl.entry_count()),
+        t_tk.elapsed().as_secs_f64() * 1000.0
     );
 
-    // 2. DeepSeek-V3 official HuggingFace tokenizer.json
-    let ds_json = dir.join("deepseek_v3_tokenizer.json");
-    let ds_bin = dir.join("deepseek_v3.anytokbpe");
-    if !ds_json.exists() {
-        println!("  Downloading DeepSeek-V3 official tokenizer.json from Hugging Face...");
-        run_curl_download(
-            "https://huggingface.co/deepseek-ai/DeepSeek-V3/resolve/main/tokenizer.json",
-            &ds_json,
-        )?;
-    }
-    let t1 = Instant::now();
-    let ds_table = FlatRankTable::from_hf_tokenizer_json_file(&ds_json, 5)?;
-    ds_table.save_binary_cache(&ds_bin)?;
-    println!(
-        "  {GREEN}[ok]{RESET} Compiled DeepSeek-V3 ({} BPE entries) -> {} in {:.1} ms\n",
-        format_num(ds_table.entry_count()),
-        ds_bin.display(),
-        t1.elapsed().as_secs_f64() * 1000.0
-    );
     Ok(())
 }
 

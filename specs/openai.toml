@@ -217,3 +217,47 @@ output_usd_per_m = 8.00
 cache_read_usd_per_m = 0.50
 cache_write_usd_per_m = 2.00
 batch_discount = 0.50
+
+[[models]]
+id = "openai/gpt-4-turbo"
+aliases = ["gpt-4-turbo", "gpt-4", "gpt-3.5-turbo", "openai/gpt-3.5-turbo"]
+provider = "openai"
+tokenizer = "cl100k_base"
+context_window = 128000
+max_output_tokens = 4096
+verified_accuracy = 100.0
+
+[models.chat_overhead]
+base_tokens = 3
+per_message_tokens = 3
+per_name_tokens = 1
+tool_call_tokens = 9
+tool_result_tokens = 4
+
+[models.tools_overhead]
+activation_tokens = 16
+per_tool_tokens = 7
+per_property_tokens = 3
+enum_item_tokens = 2
+structured_output_base_tokens = 12
+
+[models.vision]
+strategy = "tile_grid"
+max_box = 2048
+short_side_target = 768
+tile_size = 512
+base_tokens = 85
+tokens_per_tile = 170
+low_detail_tokens = 85
+
+[models.media]
+pdf_tokens_per_page = 1250
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 10.00
+output_usd_per_m = 30.00
+cache_read_usd_per_m = 10.00
+cache_write_usd_per_m = 10.00
+batch_discount = 0.50

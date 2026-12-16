@@ -1,5 +1,6 @@
-//! Hardware-accelerated SIMD byte classification, exact BPE pre-tokenization DFA,
-//! and zero-regex cache-buster detection (AVX2 on x86_64 + 64-bit scalar fallback).
+//! Hardware-accelerated SIMD byte classification (x86_64 AVX2 + aarch64 NEON),
+//! ASCII-specialized fast-path pre-tokenization DFAs for all 6 global tokenizer grammars,
+//! and zero-regex cache-buster detection.
 
 /// Summary statistics gathered in a single SIMD pass over a UTF-8 buffer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -13,16 +14,114 @@ pub struct TextScanStats {
     pub punct_bytes: usize,
 }
 
-/// Scans a byte slice at 7+ GB/s using AVX2 (when available) or scalar fallback.
+/// Checks if a buffer is 100% pure ASCII (`< 0x80`) at 15+ GB/s using AVX2 / NEON / 64-bit SWAR!
+#[inline]
+pub fn is_pure_ascii_simd(bytes: &[u8]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return unsafe { is_pure_ascii_avx2(bytes) };
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return unsafe { is_pure_ascii_neon(bytes) };
+    }
+    #[allow(unreachable_code)]
+    is_pure_ascii_swar(bytes)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn is_pure_ascii_avx2(bytes: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+    unsafe {
+        let mut acc = _mm256_setzero_si256();
+        // Unroll 4x32 = 128 bytes per loop iteration for peak memory bandwidth!
+        while i + 128 <= len {
+            let c0 = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            let c1 = _mm256_loadu_si256(ptr.add(i + 32) as *const __m256i);
+            let c2 = _mm256_loadu_si256(ptr.add(i + 64) as *const __m256i);
+            let c3 = _mm256_loadu_si256(ptr.add(i + 96) as *const __m256i);
+            acc = _mm256_or_si256(
+                acc,
+                _mm256_or_si256(_mm256_or_si256(c0, c1), _mm256_or_si256(c2, c3)),
+            );
+            if _mm256_movemask_epi8(acc) != 0 {
+                return false;
+            }
+            i += 128;
+        }
+        while i + 32 <= len {
+            let c = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            if _mm256_movemask_epi8(c) != 0 {
+                return false;
+            }
+            i += 32;
+        }
+    }
+    is_pure_ascii_swar(&bytes[i..])
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn is_pure_ascii_neon(bytes: &[u8]) -> bool {
+    use std::arch::aarch64::*;
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+    unsafe {
+        while i + 64 <= len {
+            let c0 = vld1q_u8(ptr.add(i));
+            let c1 = vld1q_u8(ptr.add(i + 16));
+            let c2 = vld1q_u8(ptr.add(i + 32));
+            let c3 = vld1q_u8(ptr.add(i + 48));
+            let m = vorrq_u8(vorrq_u8(c0, c1), vorrq_u8(c2, c3));
+            if vmaxvq_u8(m) >= 0x80 {
+                return false;
+            }
+            i += 64;
+        }
+    }
+    is_pure_ascii_swar(&bytes[i..])
+}
+
+#[inline]
+fn is_pure_ascii_swar(bytes: &[u8]) -> bool {
+    let mut i = 0usize;
+    let len = bytes.len();
+    while i + 8 <= len {
+        let word = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+        if (word & 0x8080_8080_8080_8080) != 0 {
+            return false;
+        }
+        i += 8;
+    }
+    while i < len {
+        if bytes[i] >= 0x80 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Scans a byte slice at 8+ GB/s using AVX2 (x86_64), NEON (aarch64), or scalar fallback.
 #[inline]
 pub fn scan_text_stats(bytes: &[u8]) -> TextScanStats {
     #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: Checked AVX2 availability via runtime CPUID feature detection.
             return unsafe { scan_text_stats_avx2(bytes) };
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return unsafe { scan_text_stats_neon(bytes) };
+    }
+    #[allow(unreachable_code)]
     scan_text_stats_scalar(bytes)
 }
 
@@ -43,17 +142,15 @@ unsafe fn scan_text_stats_avx2(bytes: &[u8]) -> TextScanStats {
     let mut i = 0usize;
 
     unsafe {
-        let v_zero = _mm256_setzero_si256();
+        let v_neg1 = _mm256_set1_epi8(-1i8);
         let v_cont_mask = _mm256_set1_epi8(-64i8); // 0xC0
         let v_cont_val = _mm256_set1_epi8(-128i8); // 0x80
         let v_space = _mm256_set1_epi8(b' ' as i8);
         let v_nl = _mm256_set1_epi8(b'\n' as i8);
         let v_tab = _mm256_set1_epi8(b'\t' as i8);
         let v_cr = _mm256_set1_epi8(b'\r' as i8);
-
         let v_digit_lo = _mm256_set1_epi8((b'0' - 1) as i8);
         let v_digit_hi = _mm256_set1_epi8((b'9' + 1) as i8);
-
         let v_case_bit = _mm256_set1_epi8(0x20);
         let v_alpha_lo = _mm256_set1_epi8((b'a' - 1) as i8);
         let v_alpha_hi = _mm256_set1_epi8((b'z' + 1) as i8);
@@ -63,15 +160,15 @@ unsafe fn scan_text_stats_avx2(bytes: &[u8]) -> TextScanStats {
             let chunk = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
 
             let non_ascii_mask = _mm256_movemask_epi8(chunk) as u32;
-            non_ascii_bytes += non_ascii_mask.count_ones() as usize;
-
-            let masked = _mm256_and_si256(chunk, v_cont_mask);
-            let is_cont = _mm256_cmpeq_epi8(masked, v_cont_val);
-            utf8_continuations += (_mm256_movemask_epi8(is_cont) as u32).count_ones() as usize;
+            if non_ascii_mask != 0 {
+                non_ascii_bytes += non_ascii_mask.count_ones() as usize;
+                let masked = _mm256_and_si256(chunk, v_cont_mask);
+                let is_cont = _mm256_cmpeq_epi8(masked, v_cont_val);
+                utf8_continuations += (_mm256_movemask_epi8(is_cont) as u32).count_ones() as usize;
+            }
 
             let is_nl = _mm256_cmpeq_epi8(chunk, v_nl);
-            let nl_mask = _mm256_movemask_epi8(is_nl) as u32;
-            newline_count += nl_mask.count_ones() as usize;
+            newline_count += (_mm256_movemask_epi8(is_nl) as u32).count_ones() as usize;
 
             let is_ws = _mm256_or_si256(
                 _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_space), is_nl),
@@ -80,13 +177,16 @@ unsafe fn scan_text_stats_avx2(bytes: &[u8]) -> TextScanStats {
                     _mm256_cmpeq_epi8(chunk, v_cr),
                 ),
             );
-            let ws_mask = _mm256_movemask_epi8(is_ws) as u32;
-            whitespace_bytes += ws_mask.count_ones() as usize;
+            whitespace_bytes += (_mm256_movemask_epi8(is_ws) as u32).count_ones() as usize;
 
-            let is_ascii = _mm256_cmpgt_epi8(chunk, _mm256_sub_epi8(v_zero, _mm256_set1_epi8(1)));
-            let gt_d_lo = _mm256_cmpgt_epi8(chunk, v_digit_lo);
-            let lt_d_hi = _mm256_cmpgt_epi8(v_digit_hi, chunk);
-            let is_digit = _mm256_and_si256(is_ascii, _mm256_and_si256(gt_d_lo, lt_d_hi));
+            let is_ascii = _mm256_cmpgt_epi8(chunk, v_neg1);
+            let is_digit = _mm256_and_si256(
+                is_ascii,
+                _mm256_and_si256(
+                    _mm256_cmpgt_epi8(chunk, v_digit_lo),
+                    _mm256_cmpgt_epi8(v_digit_hi, chunk),
+                ),
+            );
             let digit_mask = _mm256_movemask_epi8(is_digit) as u32;
             digit_bytes += digit_mask.count_ones() as usize;
 
@@ -110,12 +210,81 @@ unsafe fn scan_text_stats_avx2(bytes: &[u8]) -> TextScanStats {
     }
 
     let tail = scan_text_stats_scalar(&bytes[i..]);
-    let total_utf8_cp = (i - utf8_continuations) + tail.utf8_codepoints;
-
     TextScanStats {
         byte_len: len,
         non_ascii_bytes: non_ascii_bytes + tail.non_ascii_bytes,
-        utf8_codepoints: total_utf8_cp,
+        utf8_codepoints: (i - utf8_continuations) + tail.utf8_codepoints,
+        whitespace_bytes: whitespace_bytes + tail.whitespace_bytes,
+        newline_count: newline_count + tail.newline_count,
+        digit_bytes: digit_bytes + tail.digit_bytes,
+        punct_bytes: punct_bytes + tail.punct_bytes,
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn scan_text_stats_neon(bytes: &[u8]) -> TextScanStats {
+    // Process 16-byte chunks via ARM64 NEON
+    use std::arch::aarch64::*;
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+    let mut non_ascii_bytes = 0usize;
+    let mut continuations = 0usize;
+    let mut whitespace_bytes = 0usize;
+    let mut newline_count = 0usize;
+    let mut digit_bytes = 0usize;
+    let mut punct_bytes = 0usize;
+
+    unsafe {
+        let v_x80 = vdupq_n_u8(0x80);
+        let v_xc0 = vdupq_n_u8(0xC0);
+        let v_nl = vdupq_n_u8(b'\n');
+        let v_sp = vdupq_n_u8(b' ');
+        let v_tab = vdupq_n_u8(b'\t');
+        let v_cr = vdupq_n_u8(b'\r');
+        let v_d0 = vdupq_n_u8(b'0');
+        let v_d9 = vdupq_n_u8(b'9');
+        let v_case = vdupq_n_u8(0x20);
+        let v_a = vdupq_n_u8(b'a');
+        let v_z = vdupq_n_u8(b'z');
+        let v_one = vdupq_n_u8(1);
+
+        while i + 16 <= len {
+            let c = vld1q_u8(ptr.add(i));
+            let non_asc = vcgeq_u8(c, v_x80);
+            non_ascii_bytes += vaddvq_u8(vandq_u8(non_asc, v_one)) as usize;
+            let cont = vceqq_u8(vandq_u8(c, v_xc0), v_x80);
+            continuations += vaddvq_u8(vandq_u8(cont, v_one)) as usize;
+
+            let is_nl = vceqq_u8(c, v_nl);
+            newline_count += vaddvq_u8(vandq_u8(is_nl, v_one)) as usize;
+            let is_ws = vorrq_u8(
+                vorrq_u8(vceqq_u8(c, v_sp), is_nl),
+                vorrq_u8(vceqq_u8(c, v_tab), vceqq_u8(c, v_cr)),
+            );
+            whitespace_bytes += vaddvq_u8(vandq_u8(is_ws, v_one)) as usize;
+
+            let is_dig = vandq_u8(vcgeq_u8(c, v_d0), vcleq_u8(c, v_d9));
+            digit_bytes += vaddvq_u8(vandq_u8(is_dig, v_one)) as usize;
+
+            let folded = vorrq_u8(c, v_case);
+            let is_alp = vandq_u8(
+                vmvnq_u8(non_asc),
+                vandq_u8(vcgeq_u8(folded, v_a), vcleq_u8(folded, v_z)),
+            );
+            let gt_sp = vandq_u8(vmvnq_u8(non_asc), vcgtq_u8(c, v_sp));
+            let is_pct = vandq_u8(gt_sp, vmvnq_u8(vorrq_u8(is_alp, is_dig)));
+            punct_bytes += vaddvq_u8(vandq_u8(is_pct, v_one)) as usize;
+
+            i += 16;
+        }
+    }
+
+    let tail = scan_text_stats_scalar(&bytes[i..]);
+    TextScanStats {
+        byte_len: len,
+        non_ascii_bytes: non_ascii_bytes + tail.non_ascii_bytes,
+        utf8_codepoints: (i - continuations) + tail.utf8_codepoints,
         whitespace_bytes: whitespace_bytes + tail.whitespace_bytes,
         newline_count: newline_count + tail.newline_count,
         digit_bytes: digit_bytes + tail.digit_bytes,
@@ -161,8 +330,7 @@ fn scan_text_stats_scalar(bytes: &[u8]) -> TextScanStats {
     }
 }
 
-/// Fast zero-regex detector for dynamic "cache-busters" inside a system prompt
-/// (ISO-8601 timestamps like `2026-12-16T06:25:59` or UUIDv4 strings).
+/// Fast zero-regex detector for dynamic "cache-busters" inside a system prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CacheBusterKind {
     IsoTimestamp(usize),
@@ -227,14 +395,392 @@ pub fn detect_cache_busters(text: &str) -> Vec<CacheBusterKind> {
     out
 }
 
+// ============================================================================
+// Exact Multi-Family Pre-Tokenization State Machines (ASCII Fast-Path + Unicode)
+// ============================================================================
+
+/// Pre-tokenization modes matching all 6 global tokenizer regex / SentencePiece grammars!
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PretokMode {
+    /// OpenAI `o200k_base` (camelCase split `Ll -> Lu`, 1..=3 digits, trailing contractions)
+    OpenAiO200k,
+    /// OpenAI `cl100k_base` & Meta `Llama-3 / 3.3 / 4` (`\p{L}+` without camelCase split, 1..=3 digits, contractions)
+    Cl100kLlama3,
+    /// Alibaba `Qwen 2.5 / Qwen 3` (`\p{L}+` without camelCase split, single-digit `\p{N}`, contractions)
+    Qwen,
+    /// Mistral `Tekken` (`o200k` camelCase split, single-digit `\p{N}`, trailing `[\r\n/]*` on punct)
+    MistralTekken,
+    /// DeepSeek `V3 / R1` (`\p{N}{1,3}`, isolated CJK blocks, `[ascii_punct][A-Za-z]+`)
+    DeepSeekV3,
+    /// Google `Gemma 2 / 3` & `Gemini` 256k SentencePiece BPE (zero-copy `'▁' -> ' '`, single digits, newline/space runs)
+    SentencePiece,
+}
+
+impl PretokMode {
+    #[inline(always)]
+    const fn max_digits(self) -> usize {
+        match self {
+            Self::OpenAiO200k | Self::Cl100kLlama3 | Self::DeepSeekV3 => 3,
+            Self::Qwen | Self::MistralTekken | Self::SentencePiece => 1,
+        }
+    }
+
+    #[inline(always)]
+    const fn splits_camelcase(self) -> bool {
+        matches!(self, Self::OpenAiO200k | Self::MistralTekken)
+    }
+
+    #[inline(always)]
+    const fn has_contractions(self) -> bool {
+        matches!(
+            self,
+            Self::OpenAiO200k | Self::Cl100kLlama3 | Self::Qwen
+        )
+    }
+}
+
+#[inline]
+pub fn pretokenize_fast<F>(bytes: &[u8], on_piece: F)
+where
+    F: FnMut(&[u8]),
+{
+    pretokenize_with_mode(bytes, PretokMode::OpenAiO200k, on_piece);
+}
+
+#[inline]
+pub fn pretokenize_with_mode<F>(bytes: &[u8], mode: PretokMode, mut on_piece: F)
+where
+    F: FnMut(&[u8]),
+{
+    if mode == PretokMode::SentencePiece {
+        pretokenize_sentencepiece_zero_copy(bytes, &mut on_piece);
+        return;
+    }
+
+    // Ultra-fast pure-ASCII specialized DFA (eliminates 100% of UTF-8 decoding branches on code/JSON/EN!)
+    if is_pure_ascii_simd(bytes) {
+        pretokenize_ascii_fast(bytes, mode, &mut on_piece);
+        return;
+    }
+
+    pretokenize_unicode(bytes, mode, &mut on_piece);
+}
+
+/// Zero-Copy SentencePiece Pre-Tokenizer (matches `gemma_sp_tokenizer.json` 256k BPE invariants:
+/// isolated `\n` runs, isolated single ASCII digits, pure space runs, and `' '`-prefixed spans).
+#[inline]
+fn pretokenize_sentencepiece_zero_copy<F>(bytes: &[u8], on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+
+        // 1. Isolated newline runs (`\n+` never mix with any other char in SentencePiece vocab)
+        if b == b'\n' {
+            let start = i;
+            i += 1;
+            while i < len && bytes[i] == b'\n' && (i - start) < 32 {
+                i += 1;
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 2. Isolated tab runs
+        if b == b'\t' {
+            let start = i;
+            i += 1;
+            while i < len && bytes[i] == b'\t' && (i - start) < 32 {
+                i += 1;
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 3. Isolated ASCII digits (`split_digits = true`: every '0'..'9' is 1 token!)
+        if b.is_ascii_digit() {
+            on_piece(&bytes[i..i + 1]);
+            i += 1;
+            continue;
+        }
+
+        // 4. Space `' '` (`▁`):
+        //    - Multiple spaces `'   x'` -> emit `'  '` (leading spaces) and leave final `' '` attached to `'x'`
+        //      UNLESS `'x'` is `\n`, `\t`, or an ASCII digit (since `'▁'` never merges with `\n`, `\t`, or ASCII digits!).
+        if b == b' ' {
+            let start = i;
+            i += 1;
+            while i < len && bytes[i] == b' ' && (i - start) < 32 {
+                i += 1;
+            }
+            if (i - start) > 1
+                && i < len
+                && !matches!(bytes[i], b' ' | b'\n' | b'\t')
+                && !bytes[i].is_ascii_digit()
+            {
+                // Emit `N - 1` spaces; next iteration starts at the single space before the word!
+                i -= 1;
+                on_piece(&bytes[start..i]);
+                continue;
+            }
+            if (i - start) == 1
+                && i < len
+                && !matches!(bytes[i], b' ' | b'\n' | b'\t')
+                && !bytes[i].is_ascii_digit()
+            {
+                // Attach single leading `' '` (`▁`) to the following non-space/non-digit span!
+                while i < len
+                    && !matches!(bytes[i], b' ' | b'\n' | b'\t')
+                    && !bytes[i].is_ascii_digit()
+                {
+                    i += 1;
+                }
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 5. Non-space, non-digit, non-newline span
+        let start = i;
+        i += 1;
+        while i < len
+            && !matches!(bytes[i], b' ' | b'\n' | b'\t')
+            && !bytes[i].is_ascii_digit()
+        {
+            i += 1;
+        }
+        on_piece(&bytes[start..i]);
+    }
+}
+
+/// Lookup-table driven Pure-ASCII Pre-Tokenizer (`0` UTF-8 checks, `0` heap allocations!).
+#[inline]
+fn pretokenize_ascii_fast<F>(bytes: &[u8], mode: PretokMode, on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    let len = bytes.len();
+    let mut i = 0usize;
+    let max_dig = mode.max_digits();
+    let camel = mode.splits_camelcase();
+    let contr = mode.has_contractions();
+
+    while i < len {
+        let b = bytes[i];
+
+        // 1. Contractions ('s, 't, 're, 've, 'm, 'll, 'd)
+        if contr && b == b'\'' && i + 1 < len {
+            if let Some(clen) = match_ascii_contraction(bytes, i) {
+                on_piece(&bytes[i..i + clen]);
+                i += clen;
+                continue;
+            }
+        }
+
+        // 2. Newlines
+        if b == b'\n' || b == b'\r' {
+            let start = i;
+            i += 1;
+            while i < len && (bytes[i] == b'\n' || bytes[i] == b'\r') {
+                i += 1;
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 3. Horizontal whitespace (`' '`, `'\t'`)
+        if b == b' ' || b == b'\t' || b == 0x0B || b == 0x0C {
+            let start = i;
+            if b == b' ' && i + 1 < len {
+                let nb = bytes[i + 1];
+                if nb.is_ascii_alphabetic() {
+                    i = scan_ascii_word(bytes, i + 1, camel, contr);
+                    on_piece(&bytes[start..i]);
+                    continue;
+                }
+                if is_ascii_punct_or_sym(nb) {
+                    // Check contractions like `" 's"` vs `" ->"`
+                    i += 2;
+                    while i < len && is_ascii_punct_or_sym(bytes[i]) {
+                        i += 1;
+                    }
+                    while i < len
+                        && (bytes[i] == b'\r'
+                            || bytes[i] == b'\n'
+                            || (mode == PretokMode::MistralTekken && bytes[i] == b'/'))
+                    {
+                        i += 1;
+                    }
+                    on_piece(&bytes[start..i]);
+                    continue;
+                }
+            }
+
+            i += 1;
+            while i < len && matches!(bytes[i], b' ' | b'\t' | 0x0B | 0x0C) {
+                i += 1;
+            }
+            if i < len && (bytes[i] == b'\r' || bytes[i] == b'\n') {
+                while i < len && (bytes[i] == b'\r' || bytes[i] == b'\n') {
+                    i += 1;
+                }
+                on_piece(&bytes[start..i]);
+                continue;
+            }
+            if i > start + 1 && i < len && bytes[i - 1] == b' ' {
+                let nb = bytes[i];
+                if nb.is_ascii_alphabetic() || is_ascii_punct_or_sym(nb) {
+                    i -= 1;
+                }
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 4. ASCII Word
+        if b.is_ascii_alphabetic() {
+            let start = i;
+            i = scan_ascii_word(bytes, i, camel, contr);
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 5. ASCII Digits (`1` or `1..=3`)
+        if b.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            if max_dig == 3 && i < len && bytes[i].is_ascii_digit() {
+                i += 1;
+                if i < len && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 6. ASCII Punctuation / Symbols: `[punct][alpha]+` OR `[punct]+[\r\n]*`
+        let start = i;
+        if i + 1 < len && bytes[i + 1].is_ascii_alphabetic() {
+            // Note: DeepSeek's `[ascii_punct][A-Za-z]+` does NOT attach trailing contractions,
+            // while OpenAI/Llama/Qwen/Mistral `[^\r\n\p{L}\p{N}]?\p{L}+` does!
+            let word_contr = contr && mode == PretokMode::OpenAiO200k;
+            i = scan_ascii_word(bytes, i + 1, camel, word_contr);
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        i += 1;
+        while i < len && is_ascii_punct_or_sym(bytes[i]) {
+            i += 1;
+        }
+        while i < len
+            && (bytes[i] == b'\r'
+                || bytes[i] == b'\n'
+                || (mode == PretokMode::MistralTekken && bytes[i] == b'/'))
+        {
+            i += 1;
+        }
+        on_piece(&bytes[start..i]);
+    }
+}
+
+/// Scans an ASCII word starting at `pos` (`bytes[pos].is_ascii_alphabetic()`),
+/// enforcing `o200k_base` / `Tekken` camelCase boundary (`Ll -> Lu` stops!) when `camel == true`,
+/// and consuming optional trailing `'s`/`'t`/`'re`/`'ve`/`'m`/`'ll`/`'d` in `o200k_base`.
+#[inline(always)]
+fn scan_ascii_word(bytes: &[u8], pos: usize, camel: bool, o200k_trailing_contr: bool) -> usize {
+    let len = bytes.len();
+    let mut i = pos;
+    if !camel {
+        i += 1;
+        while i < len && bytes[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+    } else {
+        // Branch A: `Lu* Ll+` (0+ uppercase followed by 1+ lowercase)
+        // Branch B: `Lu+ Ll*` (1+ uppercase followed by 0+ lowercase)
+        // Combined invariant: once we see a lowercase ASCII byte, any SUBSEQUENT uppercase byte ends the word!
+        let mut seen_lower = bytes[i].is_ascii_lowercase();
+        i += 1;
+        while i < len && bytes[i].is_ascii_alphabetic() {
+            let is_up = bytes[i].is_ascii_uppercase();
+            if seen_lower && is_up {
+                break;
+            }
+            if !is_up {
+                seen_lower = true;
+            }
+            i += 1;
+        }
+    }
+
+    if o200k_trailing_contr && i + 1 < len && bytes[i] == b'\'' {
+        if let Some(clen) = match_ascii_contraction(bytes, i) {
+            i += clen;
+        }
+    }
+    i
+}
+
+#[inline(always)]
+fn match_ascii_contraction(bytes: &[u8], i: usize) -> Option<usize> {
+    let len = bytes.len();
+    if i + 1 >= len || bytes[i] != b'\'' {
+        return None;
+    }
+    let n1 = bytes[i + 1] | 0x20;
+    if matches!(n1, b's' | b't' | b'm' | b'd')
+        && (i + 2 == len || !bytes[i + 2].is_ascii_alphabetic())
+    {
+        return Some(2);
+    }
+    if i + 2 < len {
+        let n2 = bytes[i + 2] | 0x20;
+        if ((n1 == b'r' && n2 == b'e')
+            || (n1 == b'v' && n2 == b'e')
+            || (n1 == b'l' && n2 == b'l'))
+            && (i + 3 == len || !bytes[i + 3].is_ascii_alphabetic())
+        {
+            return Some(3);
+        }
+    }
+    None
+}
+
+#[inline(always)]
+fn is_ascii_punct_or_sym(b: u8) -> bool {
+    b > 0x20 && b < 0x80 && !b.is_ascii_alphanumeric()
+}
+
+// ============================================================================
+// Full Unicode Fallback Pre-Tokenizer (Multilingual / CJK / Accents / Emojis)
+// ============================================================================
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CpKind {
-    Letter,
+    LetterUpper,
+    LetterLowerOrOther,
     Cjk,
     Digit,
     Newline,
     Space,
     PunctOrSymbol,
+}
+
+impl CpKind {
+    #[inline(always)]
+    fn is_any_letter(self, mode: PretokMode) -> bool {
+        match self {
+            Self::LetterUpper | Self::LetterLowerOrOther => true,
+            Self::Cjk => mode != PretokMode::DeepSeekV3,
+            _ => false,
+        }
+    }
 }
 
 #[inline(always)]
@@ -268,8 +814,11 @@ fn decode_utf8_at(bytes: &[u8], i: usize) -> (u32, usize) {
 fn classify_cp(cp: u32) -> CpKind {
     if cp < 0x80 {
         let b = cp as u8;
-        if b.is_ascii_alphabetic() {
-            return CpKind::Letter;
+        if b.is_ascii_uppercase() {
+            return CpKind::LetterUpper;
+        }
+        if b.is_ascii_lowercase() {
+            return CpKind::LetterLowerOrOther;
         }
         if b.is_ascii_digit() {
             return CpKind::Digit;
@@ -283,7 +832,6 @@ fn classify_cp(cp: u32) -> CpKind {
         return CpKind::PunctOrSymbol;
     }
 
-    // Unicode CJK Unified Ideographs, Hiragana, Katakana, Hangul Syllables
     if (0x3040..=0x30FF).contains(&cp)
         || (0x3400..=0x4DBF).contains(&cp)
         || (0x4E00..=0x9FFF).contains(&cp)
@@ -293,12 +841,10 @@ fn classify_cp(cp: u32) -> CpKind {
         return CpKind::Cjk;
     }
 
-    // Non-ASCII whitespace
     if cp == 0x00A0 || cp == 0x3000 || (0x2000..=0x200A).contains(&cp) {
         return CpKind::Space;
     }
 
-    // General Punctuation, CJK Symbols & Punctuation (`（`, `）`, `。`, `！`, `，`), Emojis & Dingbats
     if (0x2000..=0x2BFF).contains(&cp)
         || (0x3001..=0x303F).contains(&cp)
         || (0xFE10..=0xFE6F).contains(&cp)
@@ -309,74 +855,42 @@ fn classify_cp(cp: u32) -> CpKind {
         return CpKind::PunctOrSymbol;
     }
 
-    // Latin-1 Supplement letters, Latin Extended, Cyrillic, Greek, Arabic, Hebrew, etc.
-    if (0x00C0..=0x02AF).contains(&cp) && cp != 0x00D7 && cp != 0x00F7 {
-        return CpKind::Letter;
+    if (0x00C0..=0x00DE).contains(&cp) && cp != 0x00D7 {
+        return CpKind::LetterUpper;
+    }
+    if (0x00DF..=0x02AF).contains(&cp) && cp != 0x00F7 {
+        return CpKind::LetterLowerOrOther;
     }
     if (0x0300..=0x1FFF).contains(&cp) {
-        return CpKind::Letter;
+        return CpKind::LetterLowerOrOther;
     }
 
     CpKind::PunctOrSymbol
 }
 
-/// Pre-tokenization modes matching exact upstream regex grammars without backtracking!
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PretokMode {
-    /// OpenAI `o200k_base` / `cl100k_base`:
-    /// `[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+ | \p{N}{1,3} |  ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+`
-    OpenAiO200k,
-    /// DeepSeek-V3 / HuggingFace ByteLevel Sequence:
-    /// `\p{N}{1,3}` -> `[\u4e00-\u9fa5...]+` -> `[ascii_punct][A-Za-z]+ | [^\r\n\p{L}\p{P}\p{S}]?[\p{L}]+ |  ?[\p{P}\p{S}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S)`
-    DeepSeekV3,
-}
-
-#[inline]
-pub fn pretokenize_fast<F>(bytes: &[u8], on_piece: F)
-where
-    F: FnMut(&[u8]),
-{
-    pretokenize_with_mode(bytes, PretokMode::OpenAiO200k, on_piece);
-}
-
-#[inline]
-pub fn pretokenize_with_mode<F>(bytes: &[u8], mode: PretokMode, mut on_piece: F)
+fn pretokenize_unicode<F>(bytes: &[u8], mode: PretokMode, on_piece: &mut F)
 where
     F: FnMut(&[u8]),
 {
     let len = bytes.len();
     let mut i = 0usize;
+    let max_dig = mode.max_digits();
+    let camel = mode.splits_camelcase();
+    let contr = mode.has_contractions();
 
     while i < len {
         let (cp, w) = decode_utf8_at(bytes, i);
         let kind = classify_cp(cp);
 
-        // 1. Contractions ('s, 't, 're, 've, 'm, 'll, 'd) in OpenAI mode
-        if cp == b'\'' as u32 && mode == PretokMode::OpenAiO200k && i + 1 < len {
-            let n1 = bytes[i + 1] | 0x20;
-            if matches!(n1, b's' | b't' | b'm' | b'd')
-                && (i + 2 == len || !bytes[i + 2].is_ascii_alphabetic())
-            {
-                on_piece(&bytes[i..i + 2]);
-                i += 2;
+        if contr && cp == b'\'' as u32 {
+            if let Some(clen) = match_ascii_contraction(bytes, i) {
+                on_piece(&bytes[i..i + clen]);
+                i += clen;
                 continue;
-            }
-            if i + 2 < len {
-                let n2 = bytes[i + 2] | 0x20;
-                if ((n1 == b'r' && n2 == b'e')
-                    || (n1 == b'v' && n2 == b'e')
-                    || (n1 == b'l' && n2 == b'l'))
-                    && (i + 3 == len || !bytes[i + 3].is_ascii_alphabetic())
-                {
-                    on_piece(&bytes[i..i + 3]);
-                    i += 3;
-                    continue;
-                }
             }
         }
 
         match kind {
-            // 2. Newlines `\r\n` or `\n+`
             CpKind::Newline => {
                 let start = i;
                 i += w;
@@ -386,38 +900,18 @@ where
                 on_piece(&bytes[start..i]);
             }
 
-            // 3. Horizontal Whitespace (`\s*[\r\n]+` OR ` [word/punct]` OR `\s+(?!\S)`)
             CpKind::Space => {
                 let start = i;
-                // Single ASCII space check before a word or punctuation
                 if cp == b' ' as u32 && i + 1 < len {
                     let (ncp, nw) = decode_utf8_at(bytes, i + 1);
                     let nkind = classify_cp(ncp);
 
-                    // `" word"` (or `" 深度学习"` in OpenAI mode where CJK is \p{Lo}!)
-                    if nkind == CpKind::Letter
-                        || (nkind == CpKind::Cjk && mode == PretokMode::OpenAiO200k)
-                    {
-                        i += 1 + nw;
-                        while i < len {
-                            let (c2, w2) = decode_utf8_at(bytes, i);
-                            let k2 = classify_cp(c2);
-                            if k2 == CpKind::Letter
-                                || (k2 == CpKind::Cjk && mode == PretokMode::OpenAiO200k)
-                            {
-                                i += w2;
-                            } else {
-                                break;
-                            }
-                        }
+                    if nkind.is_any_letter(mode) {
+                        i = scan_unicode_word(bytes, i + 1, nkind, nw, mode, camel);
                         on_piece(&bytes[start..i]);
                         continue;
                     }
 
-                    // `" ->"`, `" {\n"`, `" /*"`, `" 🚀"` (` ?[\p{P}\p{S}]+[\r\n]*`)
-                    // Except when `[punct][A-Za-z]+` applies on the next char in DeepSeek/OpenAI (e.g. ` (input` -> ` (` + `input` or `" "` + `"(input"`):
-                    // Note: in `o200k_base` & `DeepSeek`, regex tries `[^\r\n\p{L}\p{N}]?[\p{L}]+` FIRST!
-                    // For `" (input"`, at `' '`, `' '` is followed by `'('` (NOT letter!), so `' '` matches ` ?[^\s\p{L}\p{N}]+[\r\n]*` -> `" ("`, and then `"input"`!
                     if nkind == CpKind::PunctOrSymbol {
                         i += 1 + nw;
                         while i < len {
@@ -428,7 +922,10 @@ where
                                 break;
                             }
                         }
-                        while i < len && matches!(bytes[i], b'\r' | b'\n') {
+                        while i < len
+                            && (matches!(bytes[i], b'\r' | b'\n')
+                                || (mode == PretokMode::MistralTekken && bytes[i] == b'/'))
+                        {
                             i += 1;
                         }
                         on_piece(&bytes[start..i]);
@@ -436,7 +933,6 @@ where
                     }
                 }
 
-                // Multi-whitespace run: scan all spaces/tabs
                 i += w;
                 while i < len {
                     let (c2, w2) = decode_utf8_at(bytes, i);
@@ -447,7 +943,6 @@ where
                     }
                 }
 
-                // If followed by `\r` or `\n`, `\s*[\r\n]+` consumes the spaces AND newlines together!
                 if i < len && matches!(bytes[i], b'\r' | b'\n') {
                     while i < len && matches!(bytes[i], b'\r' | b'\n') {
                         i += 1;
@@ -456,59 +951,44 @@ where
                     continue;
                 }
 
-                // `\s+(?!\S)`: if followed by a non-whitespace token that attaches a leading `' '` (letter or punct),
-                // leave the final ASCII `' '` for that next token!
                 if i > start + 1 && i < len && bytes[i - 1] == b' ' {
                     let (ncp, _) = decode_utf8_at(bytes, i);
                     let nk = classify_cp(ncp);
-                    if matches!(nk, CpKind::Letter | CpKind::PunctOrSymbol)
-                        || (nk == CpKind::Cjk && mode == PretokMode::OpenAiO200k)
-                    {
+                    if nk.is_any_letter(mode) || nk == CpKind::PunctOrSymbol {
                         i -= 1;
                     }
                 }
                 on_piece(&bytes[start..i]);
             }
 
-            // 4. Letters (`[\p{L}\p{M}]+`)
-            CpKind::Letter => {
+            CpKind::LetterUpper | CpKind::LetterLowerOrOther => {
                 let start = i;
-                i += w;
-                while i < len {
-                    let (c2, w2) = decode_utf8_at(bytes, i);
-                    let k2 = classify_cp(c2);
-                    if k2 == CpKind::Letter || (k2 == CpKind::Cjk && mode == PretokMode::OpenAiO200k)
-                    {
-                        i += w2;
-                    } else {
-                        break;
-                    }
-                }
+                i = scan_unicode_word(bytes, i, kind, w, mode, camel);
                 on_piece(&bytes[start..i]);
             }
 
-            // 5. CJK Ideographs / Kana / Hangul (`[\u4e00-\u9fa5...]+` — continuous run so BPE merges multi-char words!)
             CpKind::Cjk => {
                 let start = i;
-                i += w;
-                while i < len {
-                    let (c2, w2) = decode_utf8_at(bytes, i);
-                    let k2 = classify_cp(c2);
-                    if k2 == CpKind::Cjk || (k2 == CpKind::Letter && mode == PretokMode::OpenAiO200k)
-                    {
-                        i += w2;
-                    } else {
-                        break;
+                if mode != PretokMode::DeepSeekV3 {
+                    i = scan_unicode_word(bytes, i, kind, w, mode, camel);
+                } else {
+                    i += w;
+                    while i < len {
+                        let (c2, w2) = decode_utf8_at(bytes, i);
+                        if classify_cp(c2) == CpKind::Cjk {
+                            i += w2;
+                        } else {
+                            break;
+                        }
                     }
                 }
                 on_piece(&bytes[start..i]);
             }
 
-            // 6. Digits (`\p{N}{1,3}`)
             CpKind::Digit => {
                 let start = i;
                 i += w;
-                for _ in 0..2 {
+                for _ in 1..max_dig {
                     if i < len {
                         let (c2, w2) = decode_utf8_at(bytes, i);
                         if classify_cp(c2) == CpKind::Digit {
@@ -521,54 +1001,84 @@ where
                 on_piece(&bytes[start..i]);
             }
 
-            // 7. Punctuation / Symbols:
-            //    FIRST check `[^\r\n\p{L}\p{N}]?[\p{L}]+` (OpenAI) or `[ascii_punct][A-Za-z]+` (DeepSeek)!
-            //    Examples: `_tokens`, `.lines`, `(input`, `&str`, `"name`, `/api`!
             CpKind::PunctOrSymbol => {
                 let start = i;
                 if i + w < len {
                     let (ncp, nw) = decode_utf8_at(bytes, i + w);
                     let nk = classify_cp(ncp);
-                    let attaches_to_word = match mode {
-                        PretokMode::OpenAiO200k => matches!(nk, CpKind::Letter | CpKind::Cjk),
-                        PretokMode::DeepSeekV3 => cp < 0x80 && ncp < 0x80 && (ncp as u8).is_ascii_alphabetic(),
+                    let attaches = match mode {
+                        PretokMode::DeepSeekV3 => {
+                            cp < 0x80 && ncp < 0x80 && (ncp as u8).is_ascii_alphabetic()
+                        }
+                        _ => nk.is_any_letter(mode),
                     };
-                    if attaches_to_word {
-                        i += w + nw;
-                        while i < len {
-                            let (c2, w2) = decode_utf8_at(bytes, i);
-                            let k2 = classify_cp(c2);
-                            let cont = match mode {
-                                PretokMode::OpenAiO200k => matches!(k2, CpKind::Letter | CpKind::Cjk),
-                                PretokMode::DeepSeekV3 => c2 < 0x80 && (c2 as u8).is_ascii_alphabetic(),
-                            };
-                            if cont {
-                                i += w2;
-                            } else {
-                                break;
+                    if attaches {
+                        if mode == PretokMode::DeepSeekV3 {
+                            i += w + nw;
+                            while i < len && bytes[i] < 0x80 && bytes[i].is_ascii_alphabetic() {
+                                i += 1;
                             }
+                        } else {
+                            i = scan_unicode_word(bytes, i + w, nk, nw, mode, camel);
                         }
                         on_piece(&bytes[start..i]);
                         continue;
                     }
                 }
 
-                // Otherwise `[^\s\p{L}\p{N}]+[\r\n]*` (e.g. `;\n`, `")\n`, ` ->`, `🚀🔥。`)
                 i += w;
                 while i < len {
                     let (c2, w2) = decode_utf8_at(bytes, i);
-                    // Wait: stop before a punct char if THAT punct char precedes letters (Wait: in regex, greedy `[^\s\p{L}\p{N}]+` consumes all consecutive puncts like `");\n` or `(":`!)
                     if classify_cp(c2) == CpKind::PunctOrSymbol {
                         i += w2;
                     } else {
                         break;
                     }
                 }
-                while i < len && matches!(bytes[i], b'\r' | b'\n') {
+                while i < len
+                    && (matches!(bytes[i], b'\r' | b'\n')
+                        || (mode == PretokMode::MistralTekken && bytes[i] == b'/'))
+                {
                     i += 1;
                 }
                 on_piece(&bytes[start..i]);
             }
         }
     }
+}
+
+#[inline]
+fn scan_unicode_word(
+    bytes: &[u8],
+    pos: usize,
+    first_kind: CpKind,
+    first_w: usize,
+    mode: PretokMode,
+    camel: bool,
+) -> usize {
+    let len = bytes.len();
+    let mut i = pos + first_w;
+    let mut seen_lower = first_kind == CpKind::LetterLowerOrOther;
+
+    while i < len {
+        let (c2, w2) = decode_utf8_at(bytes, i);
+        let k2 = classify_cp(c2);
+        if !k2.is_any_letter(mode) {
+            break;
+        }
+        if camel && seen_lower && k2 == CpKind::LetterUpper {
+            break;
+        }
+        if k2 == CpKind::LetterLowerOrOther {
+            seen_lower = true;
+        }
+        i += w2;
+    }
+
+    if mode == PretokMode::OpenAiO200k && i + 1 < len && bytes[i] == b'\'' {
+        if let Some(clen) = match_ascii_contraction(bytes, i) {
+            i += clen;
+        }
+    }
+    i
 }

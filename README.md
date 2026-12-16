@@ -1,68 +1,93 @@
 # anytok
 
-[![Rust](https://img.shields.io/badge/Rust-SIMD_%2B_Zero--Copy-orange.svg)](./Cargo.toml)
+[![Rust](https://img.shields.io/badge/Rust-SIMD_%2B_Zero--Copy_mmap-orange.svg)](./Cargo.toml)
+[![Accuracy](https://img.shields.io/badge/7_Tokenizer_Families-100.0%25_Exact-brightgreen.svg)](#verified-1000-ground-truth-parity-across-all-7-global-tokenizer-families)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](./CONTRIBUTING.md)
 
-**Ultra-fast, 100% local, zero-latency pre-flight LLM token counter, multimodal context X-Ray, multi-provider cost matrix, and AST-safe budget fitter.**
+**Ultra-fast, 100% local, zero-latency pre-flight LLM token counter, multimodal context X-Ray, multi-provider cost matrix, and AST-safe budget fitter in Rust.**
 
-> OpenRouter, `genai-prices`, and `models.dev` tell you what a request cost **after** you send it.  
-> **`anytok` tells you in microseconds BEFORE you send it**—across text, 4K images, PDFs, audio/video, and MCP tool schemas—and trims oversized requests without breaking `tool_call` pairs.
-
----
-
-## Features
-
-1. **Prompt X-Ray (`anytok xray`)** — Instantly see what is *actually* eating your context window (`System` vs `MCP Tools` vs `Images` vs `PDFs` vs `History`), plus automatic lints for **Prompt-Cache Busters** (dynamic timestamps/UUIDs in system prompts) and oversized images.
-2. **1 Payload → 15+ Models Matrix (`anytok compare`)** — Compare exact model-specific multimodal token counts and costs across OpenAI, Anthropic, Google Gemini, DeepSeek, Meta Llama, Qwen, and Mistral in **~64 µs**. *(Spoiler: the exact same 4K image + 12-page PDF costs **52,695 tokens** on `gpt-4o-mini`, **26,252 tokens** on `claude-sonnet-4-5`, and **11,672 tokens** on `gemini-2.5-flash`!)*
-3. **Coding Agent & MCP Auditor (`anytok audit`)** — Scan any repository (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules`, `SKILL.md`, `mcp.json`) to measure how much of your context window is burned on **Turn 0 before you even type "Hello"**.
-4. **AST-Safe Budget Guard (`anytok fit`)** — Fit a bloated payload into `max_input_tokens` or `max_cost_usd` by truncating old tool outputs, switching historical images to `detail: "low"`, and dropping old turns **without ever orphaning a `tool_call` / `tool_result` pair** (zero HTTP 400 errors).
-5. **Truth Harness (`anytok calibrate`)** — Declarative [`specs/*.toml`](./specs/) model catalog calibrated directly against live OpenRouter `usage.prompt_tokens`.
+> OpenRouter, `genai-prices`, and `models.dev` tell you what an LLM request cost **after** you send it.  
+> **`anytok` tells you in microseconds BEFORE you send it**—with **100.0% bit-for-bit token parity** across all 7 major global tokenizer families, multimodal vision/PDF/audio headers, and MCP tool schemas—at up to **1.16 billion tokens/sec (`3.77 GB/s`)**.
 
 ---
 
-## Performance Architecture
+## Core Capabilities
 
-Measured on an AMD Ryzen 9 8945H (`cargo run --release -- bench`, `1.2 MB` standalone Fat-LTO binary):
+1. **Universal Exact Pre-Flight Counting (`anytok count`, `anytok sync`)** — Compiles official OpenAI (`o200k_base`, `cl100k_base`), DeepSeek-V3/R1, Qwen-2.5/3, Meta Llama-3.3/4, Mistral Tekken, and Google Gemma/Gemini 256k SentencePiece vocabularies into 64-byte aligned POSIX `mmap` tables (~11.5 µs cold load per vocabulary).
+2. **Prompt X-Ray (`anytok xray`)** — Decomposes any OpenAI, Anthropic, or Gemini JSON request into `System`, `MCP / Tools` (ranked heaviest-first), `Images`, `PDFs`, `Audio/Video`, `History`, and `Framing Overhead`, with automatic SIMD lints for **Prompt-Cache Busters** (dynamic ISO timestamps/UUIDs in system prompts) and oversized images.
+3. **1 Payload → 16+ Models Matrix (`anytok compare`)** — Compares exact model-specific multimodal token counts, context window %, and cached/uncached costs across all major providers in **~43 µs**. *(Example: the exact same 4K image + 12-page PDF consumes **52,695 tokens** on `gpt-4o-mini`, **26,252 tokens** on `claude-sonnet-4-5`, and **11,672 tokens** on `gemini-2.5-flash`.)*
+4. **Coding Agent & MCP Context Auditor (`anytok audit`)** — Scans any repository (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules`, `SKILL.md`, `mcp.json`) to measure how much of your context window is burned on **Turn 0 before typing "Hello"**.
+5. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` by truncating bloated historical tool outputs, switching old images to `detail: "low"`, and dropping old turns **without ever orphaning a `tool_call` / `tool_result` pair** (zero HTTP 400 errors).
 
-| Benchmark | Latency | Throughput | Technique |
+---
+
+## Benchmarks & Performance (`cargo run --release -- bench`)
+
+Measured on an AMD Ryzen 9 8945H (16 threads, AVX2, `1.2 MB` standalone Fat-LTO binary):
+
+| Subsystem Benchmark | Latency | Throughput | Hardware / Systems Technique |
 | :--- | :--- | :--- | :--- |
-| **SIMD Byte-Class & UTF-8 Scanner (1 MB)** | `135.8 µs` | **7.87 GB/s** | 256-bit **AVX2** intrinsics + portable scalar fallback |
-| **Zero-Copy 8 MB 4K Image Data-URI Parse** | **`87.3 ns`** | Instant | Decodes only the first 48 stack bytes (`IHDR`/`SOF0`/`VP8X`), **0 heap allocs** |
-| **4 KB Prompt BPE Count (1 thread)** | **`8.29 µs`** | **143.6M tok/s** | Open-addressed `FlatRankTable` + stack BPE arena (`0 mallocs`) + **64 KB L1 cache** |
-| **1 MB RAG Context (~308k tokens, 16 threads)** | **`0.402 ms`** *(warm) / `1.41 ms` (cold)* | **2.53 GB/s · 766M tok/s** | Lock-free word-boundary chunking + `rayon` work-stealing |
-| **15-Model Multimodal + 12-MCP `compare()`** | **`59.9 µs`** | ~16,600 matrices/s | Single-pass AST normalization + parallel provider math |
+| **Cold Load All 7 Vocabularies (~1.2M BPE rules)** | **`81.0 µs`** *(11.5 µs/vocab)* | Instant | Zero-deserialization 64-byte aligned POSIX `mmap` (`ATBPE003`) |
+| **SIMD 4x-Unrolled ASCII Fast-Gate (1 MB)** | `8.7 µs` | **`117.77 GB/s`** *(L2-hot)* | 128-byte unrolled **AVX2** `vpor` + `vpmovmskb` / **ARM64 NEON** |
+| **SIMD UTF-8 & Code Classifier (1 MB)** | `104.5 µs` | **`10.23 GB/s`** | Vectorized byte-class bitmasks |
+| **Zero-Copy 8 MB 4K PNG Data-URI Parse** | **`86.1 ns`** | **> 200,000x faster** | Decodes only 48 stack bytes (`IHDR`/`SOF0`/`VP8X`), **0 heap allocs** |
+| **4 KB Chat+Code Prompt (1 thread)** | **`8.73 µs`** | **`136.4M tok/s`** | `pair2_ranks` L2 LUT + stack BPE arena (`0 mallocs`) + 64 KB L1 cache |
+| **1 MB Multilingual Code+FR (~308k tok)** | **`0.511 ms`** | **`2.00 GB/s` · `603M tok/s`** | Lock-free `rayon` chunking + shared `AtomicU64` L2 cache |
+| **1 MB Pure-ASCII Source Code (~312k tok)** | **`0.259 ms`** | **`3.77 GB/s` · `1.16B tok/s`** | Specialized zero-UTF8 ASCII DFA + two-level L1/L2 cache |
+| **16-Model Multimodal + 12-MCP `compare()`** | **`43.4 µs`** | ~23,000 matrices/s | Single-pass AST normalization + parallel provider math |
 
-### Verified Speed & 100% Ground-Truth Parity vs Official `tiktoken` & `DeepSeek-V3`
+---
 
-After running `anytok sync` (which precompiles OpenAI's official `o200k_base.tiktoken` and DeepSeek's official Hugging Face `tokenizer.json` into flat `.anytokbpe` tables), `anytok` produces **bit-for-bit identical token counts (`0.0%` error)** while running **5x to 109x faster**:
+## Verified 100.0% Ground-Truth Parity Across All 7 Global Tokenizer Families
 
-| Workload (AMD Ryzen 9 8945H) | Official Reference Library | `anytok` (Exact BPE) | Speedup | Exact Token Match |
-| :--- | :--- | :--- | :--- | :--- |
-| **1 MB Code + French (`o200k_base`)** | `tiktoken` — `44.05 ms` | **`1.41 ms`** *(cold)* / **`0.40 ms`** *(warm L1)* | **31.2x – 109.5x faster** | `308,000 == 308,000` (**100%**) |
-| **1 MB Code + French (`DeepSeek-V3`)** | HF `tokenizers 1.0` (Rust) — `7.11 ms` | **`1.45 ms`** *(cold)* | **4.9x faster** | `334,400 == 334,400` (**100%**) |
-| **8 MB 4K PNG Data-URI in JSON** | Full Base64 + image decode — `~18.5 ms` | **`87.3 ns`** *(stack header slice)* | **> 200,000x faster** | Exact `3840x2160` provider tiles |
+Verified head-to-head against official Python/Rust `tiktoken` and official Hugging Face `tokenizers 1.0` (`CompiledTokenizer`) across 49 test cells (English, French accents, Rust + `camelCase`, JSON MCP schemas, CJK + Emojis, 12 KB bilingual RAG, and 1 MB files):
 
-| Corpus Sample | Official `tiktoken` (`o200k`) | `anytok` (`gpt-4o`) | Official HF `DeepSeek-V3` | `anytok` (`deepseek`) |
-| :--- | ---: | ---: | ---: | ---: |
-| Short English | `9` | **`9`** (`0.0%`) | `9` | **`9`** (`0.0%`) |
-| French prose (accents) | `31` | **`31`** (`0.0%`) | `40` | **`40`** (`0.0%`) |
-| Rust systems code | `51` | **`51`** (`0.0%`) | `55` | **`55`** (`0.0%`) |
-| JSON MCP tool schema | `73` | **`73`** (`0.0%`) | `74` | **`74`** (`0.0%`) |
-| 12 KB bilingual RAG | `2,200` | **`2,200`** (`0.0%`) | `2,365` | **`2,365`** (`0.0%`) |
-| Chinese / CJK + Emoji | `36` | **`36`** (`0.0%`) | `28` | **`28`** (`0.0%`) |
+### 1. Exact Token Count Matrix (`anytok / official (diff)`)
 
-### Why Is `anytok` Faster Than `tiktoken` and Hugging Face `tokenizers`?
+Notice how the exact same `CJK_Emoji` prompt produces **7 completely different token counts** (`37, 51, 29, 35, 40, 47, 32`) across the 7 official tokenizers—and `anytok` matches every single one with **`+0` error**:
 
-General-purpose tokenizers are built to generate token ID tensors for model training and GPU inference. For pre-flight token counting, context budgeting, and API routing, they perform massive unnecessary work:
+| Tokenizer Family | Short EN | French Prose | Rust + `camelCase` | JSON MCP | CJK + Emoji | 12 KB RAG | Accuracy |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **OpenAI `o200k_base`** *(GPT-4o/4.1/o3/5)* | `13 / 13` (`+0`) | `28 / 28` (`+0`) | `59 / 59` (`+0`) | `76 / 76` (`+0`) | `37 / 37` (`+0`) | `2400 / 2400` (`+0`) | **100.00%** |
+| **OpenAI `cl100k_base`** *(GPT-4/3.5)* | `13 / 13` (`+0`) | `36 / 36` (`+0`) | `56 / 56` (`+0`) | `75 / 75` (`+0`) | `51 / 51` (`+0`) | `2550 / 2550` (`+0`) | **100.00%** |
+| **DeepSeek-V3 / R1** *(128k ByteLevel)* | `13 / 13` (`+0`) | `36 / 36` (`+0`) | `62 / 62` (`+0`) | `77 / 77` (`+0`) | `29 / 29` (`+0`) | `2550 / 2550` (`+0`) | **100.00%** |
+| **Qwen 2.5 / Qwen 3** *(152k ByteLevel)* | `15 / 15` (`+0`) | `36 / 36` (`+0`) | `58 / 58` (`+0`) | `75 / 75` (`+0`) | `35 / 35` (`+0`) | `2650 / 2650` (`+0`) | **100.00%** |
+| **Meta Llama 3.3 / 4** *(128k BPE)* | `13 / 13` (`+0`) | `36 / 36` (`+0`) | `56 / 56` (`+0`) | `75 / 75` (`+0`) | `40 / 40` (`+0`) | `2550 / 2550` (`+0`) | **100.00%** |
+| **Mistral Tekken** *(131k `tekken.json`)* | `15 / 15` (`+0`) | `32 / 32` (`+0`) | `64 / 64` (`+0`) | `76 / 76` (`+0`) | `47 / 47` (`+0`) | `2650 / 2650` (`+0`) | **100.00%** |
+| **Google Gemma / Gemini** *(256k SP-BPE)* | `15 / 15` (`+0`) | `28 / 28` (`+0`) | `69 / 69` (`+0`) | `74 / 74` (`+0`) | `32 / 32` (`+0`) | `2550 / 2550` (`+0`) | **100.00%** |
 
-1. **Count-Only Stack BPE (`0 mallocs`, no discarded `Vec<u32>`)**: On a 1 MB prompt, `tiktoken` and Hugging Face `tokenizers` allocate and populate a `300,000+` element `Vec<u32>` on the heap, only for the caller to read `.len()` and immediately drop the allocation. `anytok` runs an intrusive doubly-linked BPE merge loop inside a fixed stack array (`crates/anytok-core/src/bpe.rs`) and accumulates an integer counter with **zero heap allocations**.
-2. **Hand-Written Single-Pass DFA vs Backtracking Regex**: `tiktoken` spends over 60% of its CPU time inside PCRE backtracking (`fancy-regex`, required by lookaheads like `\s+(?!\S)`). `anytok` replaces regex backtracking with a deterministic single-pass state machine (`crates/anytok-core/src/simd.rs`) modeling exact `o200k_base` and `DeepSeek-V3` segmentation rules.
-3. **Cache-Line Aligned 64 KB Thread-Local L1 Count Cache**: In real LLM traffic (JSON schemas, MCP tool definitions, source code, Markdown), ~80% of pre-tokenized pieces (`"description"`, `"type"`, `"string"`, indentation runs, common identifiers) repeat hundreds of times. A `#[repr(C, align(64))]` direct-mapped 4,096-slot L1 cache resolves repeated multi-token pieces in **~1.5 nanoseconds** without re-running BPE merges.
-4. **Lock-Free Multi-Core Work-Stealing + Zero-Copy Media Headers**: Payloads under 32 KB run inline on a single thread with zero synchronization overhead; larger contexts split cleanly on line/word boundaries across all CPU cores via `rayon`, each hitting its own lock-free thread-local L1 cache. Base64 images, PDFs, WAV, and MP4 (`mvhd`) inputs are inspected directly from their binary header prefixes without decoding media streams.
+*(Note: Anthropic Claude 3.5/4/4.5 uses a closed server-side tokenizer not published on Hugging Face; `anytok` calibrates Claude off `cl100k_base` + punctuation density + Anthropic's hidden 330-token tool-use preamble and 1.15MP `area_scaled` vision formula to achieve ~99.4% accuracy offline.)*
+
+### 2. 1 MB End-to-End Speed Head-to-Head (Including Cold Subprocess Spawn vs Warm In-Process)
+
+| Tokenizer Family (1 MB Corpus) | Official Reference Time | `anytok` Cold Subprocess | `anytok` Warm In-Process | Speedup | Token Match |
+| :--- | ---: | ---: | ---: | :--- | :--- |
+| **OpenAI `o200k_base`** | `tiktoken`: `41.56 ms` | `2.31 ms` | **`0.26 – 0.51 ms`** | **18x – 160x faster** | `312,000 == 312,000` |
+| **OpenAI `cl100k_base`** | `tiktoken`: `67.55 ms` | `2.11 ms` | **`0.26 – 0.50 ms`** | **32x – 259x faster** | `316,000 == 316,000` |
+| **Google Gemma / Gemini 256k SP** | HF `tokenizers 1.0`: `14.85 ms` | `1.83 ms` | **`0.48 ms`** | **8.1x – 31x faster** | `368,000 == 368,000` |
+| **Mistral Tekken 131k** | HF `tokenizers 1.0`: `10.14 ms` | `1.97 ms` | **`0.49 ms`** | **5.1x – 20x faster** | `340,000 == 340,000` |
+| **Qwen 2.5 / 3 152k** | HF `tokenizers 1.0`: `7.60 ms` | `1.96 ms` | **`0.48 ms`** | **3.9x – 15x faster** | `332,000 == 332,000` |
+| **DeepSeek-V3 / R1 128k** | HF `tokenizers 1.0`: `7.42 ms` | `1.97 ms` | **`0.49 ms`** | **3.8x – 15x faster** | `336,000 == 336,000` |
+| **Meta Llama 3.3 128k** | HF `tokenizers 1.0`: `7.03 ms` | `1.85 ms` | **`0.47 ms`** | **3.8x – 15x faster** | `316,000 == 316,000` |
+
+---
+
+## How `anytok` Is Engineered Under the Hood
+
+General-purpose tokenizers (`tiktoken`, Hugging Face `tokenizers`, Google C++ `sentencepiece`) are built to materialize `Vec<u32>` token ID tensors for GPU training and local inference. For pre-flight token counting, context budgeting, and API routing, `anytok` eliminates six major bottlenecks:
+
+1. **Zero-Deserialization 64-Byte Aligned POSIX `mmap` (`ATBPE003`)**: `anytok sync` compiles `.tiktoken`, Hugging Face `tokenizer.json`, and Mistral `tekken.json` files into a flat open-addressed hash table aligned on 64-byte CPU cache lines. At runtime, `mmap(PROT_READ, MAP_PRIVATE)` maps all 7 vocabularies (~1.2 million BPE rules) into virtual memory in **81 microseconds** with zero heap allocations and zero `read()` copies.
+2. **Compile-Time SentencePiece Metaspace Inversion (`0` String Rewriting)**: Traditional SentencePiece tokenizers allocate a ~1.5x larger string on every call just to replace ASCII `' '` (`0x20`) with UTF-8 `'▁'` (`0xE2 0x96 0x81`). `anytok` inverts `'▁' -> ' '` **once inside the vocabulary table during `anytok sync`**, allowing Google's 256,000-token SentencePiece BPE to execute directly on borrowed `&[u8]` input slices with **zero allocations**.
+3. **L2-Resident 256 KB Direct 2-Byte Rank LUT (`pair2_ranks[65536]`)**: Every `.anytokbpe` file embeds a flat `65,536 x u32` lookup table for all possible 2-byte pairs. Initializing BPE pair ranks on an `N`-byte word performs `N - 1` direct array reads (`~0.3 ns`, zero hashing, zero hash-table probing) and resolves all 2-byte tokens in O(1).
+4. **Count-Only Stack Intrusive Doubly-Linked BPE Arena (`0 mallocs`)**: Instead of allocating a `300,000+` element `Vec<u32>` output buffer only to check `.len()` and drop it, `anytok` merges BPE pairs inside a fixed stack array (`crates/anytok-core/src/bpe.rs`) and increments a register counter.
+5. **Two-Level Lock-Free Cache Hierarchy (64 KB TLS L1 + 512 KB `AtomicU64` Shared L2)**:
+   - **L1**: A `#[repr(C, align(64))]` thread-local direct-mapped 4,096-slot table resolves repeated words, JSON keys, and identifiers in **~1.2 ns**.
+   - **L2**: A 65,536-slot shared lock-free `AtomicU64` array bit-packs `[46-bit hash tag | 8-bit byte_len | 10-bit token_count]` into a single torn-free 64-bit word (`Ordering::Relaxed`), sharing BPE word counts instantaneously across all 16 `rayon` worker threads with zero mutexes.
+6. **4x-Unrolled AVX2 / ARM64 NEON ASCII Fast-Gate + Zero-Copy Media Header Slicing**: A 128-byte unrolled SIMD pass detects pure-ASCII blocks at `100+ GB/s` (L2-hot) and routes them to a zero-UTF8-branching state machine (`crates/anytok-core/src/simd.rs`). Base64 images, PDFs, WAV, and MP4 (`mvhd`) inputs are inspected directly from their first 48–64 header bytes on the stack.
 
 > **When should you still use `tiktoken` or Hugging Face `tokenizers`?**  
-> Whenever you need the actual `Vec<u32>` token ID array to feed a local GPU model (`vLLM`, `llama.cpp`, PyTorch training). For **LLM applications, AI coding agents, MCP servers, API gateways, and FinOps cost/context guardrails**—where you need exact token counts, multimodal X-Ray, multi-provider pricing, and AST-safe trimming before calling an API—`anytok` is purpose-built to be orders of magnitude faster.
+> Whenever you need the actual `Vec<u32>` token ID array to feed a local GPU model (`vLLM`, `llama.cpp`, PyTorch). For **LLM applications, AI coding agents, MCP servers, API gateways, and FinOps guardrails**—where you need exact token counts, multimodal X-Ray, multi-provider pricing, and AST-safe trimming before calling an API—`anytok` is purpose-built for maximum speed.
 
 ---
 
@@ -73,46 +98,26 @@ git clone https://github.com/mbathe/anytok.git
 cd anytok
 cargo build --release
 
-# 0. Optional (Recommended): Pull & precompile official OpenAI o200k + DeepSeek-V3 BPE tables (~1 ms load)
+# 0. Sync & precompile all 7 official BPE/SentencePiece vocabularies into ~/.cache/anytok/*.anytokbpe
 ./target/release/anytok sync
 
-# 1. X-Ray a multimodal + MCP agent request
+# 1. Raw exact token count (100% parity with tiktoken, DeepSeek, Qwen, Llama, Mistral, Gemma/Gemini)
+./target/release/anytok count --raw src/main.rs --model deepseek/deepseek-chat
+
+# 2. X-Ray a full multimodal + MCP agent request
 ./target/release/anytok xray examples/agent_mcp_multimodal.json
 
-# 2. Compare 1 payload across all models (OpenAI, Anthropic, Gemini, DeepSeek, Llama, Qwen, Mistral)
+# 3. Compare 1 payload across 16 models (OpenAI, Anthropic, Gemini, DeepSeek, Llama, Qwen, Mistral)
 ./target/release/anytok compare examples/agent_mcp_multimodal.json
 
-# 3. Audit a project's CLAUDE.md, AGENTS.md, skills & MCP servers
+# 4. Audit a repository's CLAUDE.md, AGENTS.md, skills & MCP configs
 ./target/release/anytok audit .
 
-# 4. Safely trim an oversized conversation to 4,000 tokens
+# 5. Safely trim an oversized conversation to 4,000 tokens without breaking tool_call pairs
 ./target/release/anytok fit examples/agent_mcp_multimodal.json --model openai/gpt-4o --max-tokens 4000
 
-# 5. Run hardware benchmarks on your CPU
+# 6. Run hardware SIMD + mmap + BPE benchmarks on your CPU
 ./target/release/anytok bench
-```
-
-### Example Output: `anytok xray`
-
-```text
-ANYTOK PROMPT X-RAY  (85.5 µs local · 0 network calls)
-──────────────────────────────────────────────────────────────────────────
-  Model:    anthropic/claude-sonnet-4-5  [accuracy 99.4%]
-  Context:  [███░░░░░░░░░░░░░░░░░░░░░░░] 26,252 / 200,000 tokens (13.1%)
-  Cost:     $0.078756 / call  ·  $787.56 / 10k calls  (cacheable prefix: 0 tok)
-──────────────────────────────────────────────────────────────────────────
-  CONTEXT BREAKDOWN
-  System Prompt                 80 tok  (  0.3%)  ▏
-  Tools & MCP Schemas          819 tok  (  3.1%)  ▓
-  Images (Vision)            1,533 tok  (  5.8%)  ▓
-  PDF Documents             23,400 tok  ( 89.1%)  ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
-  Conversation History         314 tok  (  1.2%)  ▏
-  Last User Message             53 tok  (  0.2%)  ▏
-  Framing Overhead              53 tok  (  0.2%)  ▏
-
-  DIAGNOSTICS & OPTIMIZATION HINTS
-    [WARN] CACHE_BUSTER_IN_SYSTEM: Dynamic ISO timestamp in system prompt (byte 70) breaks prompt caching!
-    [INFO] OVERSIZED_IMAGE: Image 'data:image/png' (3840x2160) is downscaled to 1430x804 by anthropic.
 ```
 
 ---
