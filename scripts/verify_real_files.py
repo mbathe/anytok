@@ -51,6 +51,8 @@ def collect_corpora():
         ("torture:nfd_accents", "Ve\u0301rification comple\u0300te de l'e\u0301cosyste\u0300me franc\u0327ais a\u0300 100%."),
         ("torture:blank_indented_lines", "fn a() {\n    let x = 1;\n\n    \n\t\n    let y = 2;\r\n\r\n  \r\n}\n  "),
         ("torture:long_dividers_cjk", "// " + "=" * 350 + "\n" + "人工智能深度学习自然语言处理大模型分词器性能优化测试" * 20),
+        ("torture:contractions_case", "'Documents 'documents 'SELECT 'select 'Version 'version 'RE 'LL DON'T don'tknow 'Documents"),
+        ("torture:rare_unicode_c1", "A\u0085B\u0084C\u0000D\u2581E\ufffdF\u32ffG\U0001fbf0H\u095bI"),
     ]
     texts.extend(torture)
     return texts
@@ -79,22 +81,44 @@ def main():
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
                     d = json.load(f)
-                # Strip special framing AddedTokens (`<s>`, `<pad>`, `</s>`) when comparing ordinary raw text tokenization
-                # (matching `tiktoken.encode_ordinary` so literal `"<s>"` in source comments is tokenized as ordinary text).
-                d["added_tokens"] = [at for at in d.get("added_tokens", []) if not at.get("special", False)]
                 d["padding"] = None
                 d["truncation"] = None
-                models.append((slug, Tokenizer.from_str(json.dumps(d)).compile(), "hf"))
+                ref_special = Tokenizer.from_str(json.dumps(d)).compile()
+                # Ordinary raw-text reference (`added_tokens = []`, matching `tiktoken.encode_ordinary`)
+                d["added_tokens"] = []
+                ref_ordinary = Tokenizer.from_str(json.dumps(d)).compile()
+                models.append((slug, (ref_ordinary, ref_special), "hf"))
 
     total_failed = 0
+    print("--- Mode 1: Default Ordinary-Text Tokenization (`special_tokens=False`, 0.00 ns overhead) ---")
     for slug, ref, kind in models:
         exact = 0
         tot_any = 0
         tot_ref = 0
         worst = []
         for name, txt in texts:
-            rn = len(ref.encode(txt, add_special_tokens=False).ids) if kind == "hf" else len(ref.encode_ordinary(txt))
-            an = anytok.count_raw(txt, slug)
+            rn = len(ref[0].encode(txt, add_special_tokens=False).ids) if kind == "hf" else len(ref.encode_ordinary(txt))
+            an = anytok.count_raw(txt, slug, False)
+            tot_any += an
+            tot_ref += rn
+            if an == rn:
+                exact += 1
+            else:
+                worst.append((abs(an - rn), name, an, rn))
+        worst.sort(reverse=True)
+        pct = (tot_any - tot_ref) / max(1, tot_ref) * 100.0
+        print(f"  {slug:30s}: {exact:3d}/{len(texts)} exact | drift={pct:+.4f}% | diffs={worst[:3]}")
+        total_failed += len(texts) - exact
+
+    print("--- Mode 2: Special-Token Recognition (`special_tokens=True` vs unmodified official tokenizers) ---")
+    for slug, ref, kind in models:
+        exact = 0
+        tot_any = 0
+        tot_ref = 0
+        worst = []
+        for name, txt in texts:
+            rn = len(ref[1].encode(txt, add_special_tokens=False).ids) if kind == "hf" else len(ref.encode(txt, allowed_special="all"))
+            an = anytok.count_raw(txt, slug, True)
             tot_any += an
             tot_ref += rn
             if an == rn:

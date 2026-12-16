@@ -326,4 +326,42 @@ fn test_real_file_tabs_spaces_nfkc_and_chunk_boundaries() {
         count_text_tokens(nfd, TokenizerFamily::QwenBpe),
         count_text_tokens(nfc, TokenizerFamily::QwenBpe)
     );
+
+    // 4. Case-insensitive leading contractions (`(?i:'s|'t|'re|'ve|'m|'ll|'d)`) vs o200k trailing contractions
+    for fam in [
+        TokenizerFamily::QwenBpe,
+        TokenizerFamily::Qwen35Bpe,
+        TokenizerFamily::GlmBpe,
+        TokenizerFamily::Cl100kBase,
+    ] {
+        assert_eq!(count_text_tokens("'Documents", fam), 3);
+        assert_eq!(count_text_tokens("'SELECT", fam), 3);
+        assert_eq!(count_text_tokens("'Version", fam), 4);
+        assert_eq!(count_text_tokens("'version", fam), 3);
+    }
+    assert_eq!(count_text_tokens("'Documents", TokenizerFamily::O200kBase), 2);
+    assert_eq!(count_text_tokens("'Version", TokenizerFamily::O200kBase), 2);
+    assert_eq!(count_text_tokens("don'tknow", TokenizerFamily::O200kBase), 2);
+
+    // 5. Exact BGE-M3 `precompiled_charsmap` (`U+0085`, `U+0000`, `U+2581`, `U+FFFD`, Unicode 10-16 codepoints) & Qwen3.5 `\p{M}`
+    assert_eq!(count_text_tokens("\u{0085}", TokenizerFamily::XlmrUnigram), 2);
+    assert_eq!(count_text_tokens("\u{0000}", TokenizerFamily::XlmrUnigram), 2);
+    assert_eq!(count_text_tokens("\u{0084}", TokenizerFamily::XlmrUnigram), 1);
+    assert_eq!(count_text_tokens("\u{2581}", TokenizerFamily::XlmrUnigram), 1);
+    assert_eq!(count_text_tokens("\u{FFFD}", TokenizerFamily::XlmrUnigram), 1);
+    assert_eq!(count_text_tokens("\u{32FF}", TokenizerFamily::XlmrUnigram), 2);
+    assert_eq!(count_text_tokens("\u{1FBF0}", TokenizerFamily::XlmrUnigram), 2);
+    assert_eq!(count_text_tokens("\u{095B}", TokenizerFamily::Qwen35Bpe), 1);
+
+    // 6. Special tokens policy: ordinary plain-text by default (`0.00 ns` overhead) vs opt-in `count_text_tokens_with_special`
+    use anytok_core::bpe::count_text_tokens_with_special;
+    assert_eq!(count_text_tokens("<|im_end|>", TokenizerFamily::QwenBpe), 6);
+    assert_eq!(
+        count_text_tokens_with_special("<|im_end|>", TokenizerFamily::QwenBpe),
+        1
+    );
+    assert_eq!(
+        count_text_tokens_with_special("Hello<|im_end|>", TokenizerFamily::QwenBpe),
+        2
+    );
 }

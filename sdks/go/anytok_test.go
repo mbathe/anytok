@@ -32,6 +32,39 @@ func TestNativeGoCGO(t *testing.T) {
 	if n, err := anytok.CountRaw("« … »", "BAAI/bge-m3"); err != nil || n != 3 {
 		t.Fatalf("expected 3 tokens for BGE-M3 NFKC French typography, got %d (%v)", n, err)
 	}
+	if n, err := anytok.CountRaw("\u0085", "BAAI/bge-m3"); err != nil || n != 2 {
+		t.Fatalf("expected 2 tokens for U+0085 on BGE-M3, got %d (%v)", n, err)
+	}
+
+	// 3. Verify case-insensitive leading contractions on Qwen, GLM, and MiMo
+	for _, m := range []string{"qwen/qwen-2.5-72b-instruct", "z-ai/glm-5", "xiaomi/mimo-v2-pro"} {
+		if n, err := anytok.CountRaw("'Documents", m); err != nil || n != 3 {
+			t.Fatalf("expected 3 tokens for 'Documents on %s, got %d (%v)", m, n, err)
+		}
+		if n, err := anytok.CountRaw("'SELECT", m); err != nil || n != 3 {
+			t.Fatalf("expected 3 tokens for 'SELECT on %s, got %d (%v)", m, n, err)
+		}
+		if n, err := anytok.CountRaw("'Version", m); err != nil || n != 4 {
+			t.Fatalf("expected 4 tokens for 'Version on %s, got %d (%v)", m, n, err)
+		}
+	}
+
+	// 4. Verify invalid UTF-8 byte sequences are handled lossily (U+FFFD) without error!
+	invalidStr := "hello \xff\xfe\x80 world"
+	if n, err := anytok.CountRaw(invalidStr, "deepseek/deepseek-v4-pro"); err != nil || n <= 0 {
+		t.Fatalf("expected valid token count on invalid UTF-8 string, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRawBytes([]byte{0xff, 0xfe, 'o', 'k'}, "BAAI/bge-m3"); err != nil || n <= 0 {
+		t.Fatalf("expected valid token count on invalid UTF-8 []byte, got %d (%v)", n, err)
+	}
+
+	// 5. Verify explicit special-token mode vs default ordinary-text mode
+	if n, err := anytok.CountRaw("<|im_end|>", "qwen/qwen-2.5-72b-instruct"); err != nil || n != 6 {
+		t.Fatalf("expected 6 ordinary tokens for <|im_end|>, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRawSpecial("<|im_end|>", "qwen/qwen-2.5-72b-instruct"); err != nil || n != 1 {
+		t.Fatalf("expected 1 special token for <|im_end|>, got %d (%v)", n, err)
+	}
 
 	n, err := anytok.CountRaw("Bonjour ! Vérification complète de la précision exacte du tokenizer sur tous les modèles.", "inclusionai/ling-3.2-flash")
 	if err != nil {

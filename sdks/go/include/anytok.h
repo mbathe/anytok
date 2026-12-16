@@ -15,16 +15,29 @@ const char* anytok_version(void);
 void anytok_sync(void);
 
 /*
- * Zero-copy raw text token count!
- * Accepts non-null-terminated `(ptr, len)` UTF-8 slices directly from Go `unsafe.StringData`
- * with ZERO heap allocations and ZERO `C.CString` copies.
- * Returns exact token count (>= 0), or -1 if `model` is unknown / invalid UTF-8.
+ * Zero-copy raw text token count (ordinary plain-text mode by default, 0.00 ns special-token scan overhead).
+ * Accepts non-null-terminated `(ptr, len)` byte slices directly from Go `unsafe.StringData` / `unsafe.SliceData`
+ * with ZERO heap allocations on valid UTF-8 and automatic Unicode U+FFFD lossy fallback on invalid UTF-8 bytes.
+ * Returns exact token count (>= 0), -1 if `model` is unknown, or -2 if a Rust panic was safely caught.
  */
 int64_t anytok_count_raw_slice(
     const uint8_t* text_ptr,
     size_t text_len,
     const uint8_t* model_ptr,
     size_t model_len
+);
+
+/*
+ * Extended zero-copy raw text token count with explicit `allow_special` flag:
+ * - allow_special == 0: ordinary plain-text mode (like tiktoken.encode_ordinary, 0.00 ns overhead).
+ * - allow_special != 0: recognizes official special tokens (<|im_end|>, <|endoftext|>, <s>, [CLS], etc.) as 1 token.
+ */
+int64_t anytok_count_raw_slice_ext(
+    const uint8_t* text_ptr,
+    size_t text_len,
+    const uint8_t* model_ptr,
+    size_t model_len,
+    int32_t allow_special
 );
 
 /*

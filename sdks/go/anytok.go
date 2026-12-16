@@ -7,8 +7,9 @@ package anytok
 /*
 #cgo CFLAGS: -I${SRCDIR}/include
 #cgo linux,amd64 LDFLAGS: ${SRCDIR}/prebuilt/linux_amd64/libanytok.a -lm -ldl -lpthread
-#cgo linux,!amd64 LDFLAGS: -lanytok -lm -ldl -lpthread
-#cgo darwin LDFLAGS: -lanytok -lm -ldl -lpthread
+#cgo linux,arm64 LDFLAGS: ${SRCDIR}/prebuilt/linux_arm64/libanytok.a -lm -ldl -lpthread
+#cgo darwin,arm64 LDFLAGS: ${SRCDIR}/prebuilt/darwin_arm64/libanytok.a -lm -ldl -lpthread
+#cgo darwin,amd64 LDFLAGS: ${SRCDIR}/prebuilt/darwin_amd64/libanytok.a -lm -ldl -lpthread
 #cgo windows LDFLAGS: -lanytok
 
 #cgo nocallback anytok_version
@@ -16,6 +17,8 @@ package anytok
 #cgo nocallback anytok_test_simulate_panic
 #cgo noescape anytok_count_raw_slice
 #cgo nocallback anytok_count_raw_slice
+#cgo noescape anytok_count_raw_slice_ext
+#cgo nocallback anytok_count_raw_slice_ext
 #cgo noescape anytok_count_batch_packed
 #cgo nocallback anytok_count_batch_packed
 #cgo noescape anytok_count_json
@@ -149,8 +152,11 @@ func Sync() {
 	C.anytok_sync()
 }
 
-// CountRaw counts exact tokens in raw UTF-8 text on any of the 810 registered models
-// with ZERO C.CString copies (borrows Go string memory directly via unsafe.StringData).
+// CountRaw counts exact tokens in raw text on any of the 810 registered models
+// using ordinary-text semantics by default (matching tiktoken.encode_ordinary, 0.00 ns overhead:
+// literal special strings like "<|im_end|>" in untrusted user/RAG text are tokenized as ordinary text;
+// use CountRawSpecial to recognize control tokens as 1 token).
+// Invalid UTF-8 byte sequences are seamlessly decoded with U+FFFD replacement without returning an error.
 func CountRaw(text string, model string) (int, error) {
 	if model == "" {
 		model = "openai/gpt-4o"
@@ -164,7 +170,52 @@ func CountRaw(text string, model string) (int, error) {
 		return 0, errors.New("anytok: internal rust panic safely caught across FFI boundary")
 	}
 	if n < 0 {
-		return 0, fmt.Errorf("unknown model or invalid UTF-8: %q", model)
+		return 0, fmt.Errorf("unknown model: %q", model)
+	}
+	return int(n), nil
+}
+
+// CountRawBytes counts exact tokens directly on a raw Go []byte slice with zero string conversion
+// and automatic U+FFFD lossy handling of any invalid UTF-8 bytes.
+func CountRawBytes(data []byte, model string) (int, error) {
+	if model == "" {
+		model = "openai/gpt-4o"
+	}
+	var dPtr *C.uint8_t
+	if len(data) > 0 {
+		dPtr = (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(data)))
+	}
+	mPtr, mLen := strPtrLen(model)
+	n := int64(C.anytok_count_raw_slice(dPtr, C.size_t(len(data)), mPtr, mLen))
+	runtime.KeepAlive(data)
+	runtime.KeepAlive(model)
+	if n == -2 {
+		return 0, errors.New("anytok: internal rust panic safely caught across FFI boundary")
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("unknown model: %q", model)
+	}
+	return int(n), nil
+}
+
+// CountRawSpecial counts exact tokens while recognizing official model control/special tokens
+// (such as "<|im_end|>", "<|im_start|>", "<|endoftext|>", "<｜end▁of▁sentence｜>", "<s>", "[CLS]")
+// as 1 token each, matching Hugging Face Tokenizer.encode(..., add_special_tokens=False)
+// and tiktoken.encode(..., allowed_special="all").
+func CountRawSpecial(text string, model string) (int, error) {
+	if model == "" {
+		model = "openai/gpt-4o"
+	}
+	tPtr, tLen := strPtrLen(text)
+	mPtr, mLen := strPtrLen(model)
+	n := int64(C.anytok_count_raw_slice_ext(tPtr, tLen, mPtr, mLen, 1))
+	runtime.KeepAlive(text)
+	runtime.KeepAlive(model)
+	if n == -2 {
+		return 0, errors.New("anytok: internal rust panic safely caught across FFI boundary")
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("unknown model: %q", model)
 	}
 	return int(n), nil
 }

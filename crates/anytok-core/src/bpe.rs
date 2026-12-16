@@ -166,7 +166,8 @@ impl TokenizerFamily {
             | Self::LfmBpe
             | Self::Lfm3Bpe
             | Self::MiniCpmBpe => PretokMode::Cl100kLlama3,
-            Self::QwenBpe | Self::Qwen35Bpe | Self::HunyuanBpe | Self::LingBpe => PretokMode::Qwen,
+            Self::Qwen35Bpe => PretokMode::Qwen35,
+            Self::QwenBpe | Self::HunyuanBpe | Self::LingBpe => PretokMode::Qwen,
             Self::MistralTekken => PretokMode::MistralTekken,
             Self::DeepSeekBpe | Self::Ernie55Bpe | Self::Hy4Bpe | Self::HyMt2Bpe => {
                 PretokMode::DeepSeekV3
@@ -731,19 +732,12 @@ impl FlatRankTable {
                 .pointer("/model/vocab")
                 .and_then(Value::as_array)
                 .ok_or("Missing /model/vocab array in Unigram tokenizer.json")?;
-            let unk_id = root
-                .pointer("/model/unk_id")
-                .and_then(Value::as_u64)
-                .unwrap_or(u64::MAX) as usize;
             let est = vocab_arr.len().max(4096);
             let mut table = Self::with_capacity(est, est * 9, true, true, table_id);
             table.is_unigram = true;
             table.detected_mode = PretokMode::XlmrUnigram;
             let mut buf = Vec::with_capacity(64);
-            for (idx, item) in vocab_arr.iter().enumerate() {
-                if idx == unk_id {
-                    continue;
-                }
+            for item in vocab_arr {
                 if let Value::Array(pair) = item
                     && pair.len() == 2
                     && let Some(tok_str) = pair[0].as_str()
@@ -1201,7 +1195,11 @@ fn detect_hf_pretok_mode(root: &Value, norm_str: &str, is_sp: bool) -> PretokMod
     } else if pt_str.contains("{1,3}") {
         PretokMode::Cl100kLlama3
     } else if pt_str.contains("|\\p{N}|") || pt_str.contains("|\\\\p{N}|") {
-        PretokMode::Qwen
+        if pt_str.contains("\\p{M}") || pt_str.contains("\\\\p{M}") {
+            PretokMode::Qwen35
+        } else {
+            PretokMode::Qwen
+        }
     } else {
         PretokMode::Gpt2ByteLevel
     }
@@ -2392,7 +2390,10 @@ pub fn count_text_with_exact_table(text: &str, table: &FlatRankTable) -> usize {
     if text.is_empty() {
         return 0;
     }
-    let uses_nfc = matches!(table.detected_mode, PretokMode::Qwen | PretokMode::ModernBertByteLevel);
+    let uses_nfc = matches!(
+        table.detected_mode,
+        PretokMode::Qwen | PretokMode::Qwen35 | PretokMode::ModernBertByteLevel
+    );
     let norm = maybe_normalize_nfc(text, uses_nfc);
     count_raw_with_exact_table(norm.as_bytes(), table, table.detected_mode)
 }
@@ -2417,6 +2418,174 @@ pub fn count_text_tokens(text: &str, family: TokenizerFamily) -> usize {
     }
 
     count_text_tokens_with_table(text, family, global_bpe_table())
+}
+
+impl TokenizerFamily {
+    /// Official special / control tokens (`AddedToken`s) recognized as 1 token when `special_tokens` mode is enabled
+    /// (matching Hugging Face `encode(..., add_special_tokens=False)` and `tiktoken.encode(..., allowed_special="all")`).
+    pub const fn special_tokens(self) -> &'static [&'static str] {
+        match self {
+            Self::O200kBase | Self::Inkling2Bpe | Self::MotifBpe | Self::FlintBpe => &[
+                "<|endofprompt|>",
+                "<|endoftext|>",
+            ],
+            Self::Cl100kBase | Self::ClaudeBpe => &[
+                "<|endofprompt|>",
+                "<|fim_prefix|>",
+                "<|fim_middle|>",
+                "<|fim_suffix|>",
+                "<|endoftext|>",
+            ],
+            Self::Gpt2R50k => &["<|endoftext|>"],
+            Self::QwenBpe => &[
+                "<|object_ref_start|>", "<|object_ref_end|>", "<|vision_start|>", "<|vision_end|>",
+                "<|vision_pad|>", "<|fim_prefix|>", "<|fim_middle|>", "<|fim_suffix|>",
+                "<|endoftext|>", "<|image_pad|>", "<|video_pad|>", "<|quad_start|>",
+                "<|quad_end|>", "<|box_start|>", "<|box_end|>", "<|repo_name|>", "<|file_sep|>",
+                "<|im_start|>", "<|fim_pad|>", "<|im_end|>", "</tool_call>", "<tool_call>",
+            ],
+            Self::Qwen35Bpe
+            | Self::HunyuanBpe
+            | Self::LingBpe
+            | Self::MiniMaxBpe
+            | Self::MiniCpmBpe
+            | Self::LfmBpe
+            | Self::Lfm3Bpe
+            | Self::SmolLmBpe
+            | Self::StarCoderBpe
+            | Self::GraniteBpe
+            | Self::Granite4Bpe
+            | Self::Falcon3Bpe
+            | Self::ExaoneBpe => &[
+                "<|object_ref_start|>", "<|object_ref_end|>", "<|vision_start|>", "<|vision_end|>",
+                "<|vision_pad|>", "<|fim_prefix|>", "<|fim_middle|>", "<|fim_suffix|>",
+                "<|endoftext|>", "<|image_pad|>", "<|video_pad|>", "<|quad_start|>",
+                "<|quad_end|>", "<|box_start|>", "<|box_end|>", "<|repo_name|>", "<|file_sep|>",
+                "<|im_start|>", "<|fim_pad|>", "<|im_end|>",
+                "</tool_response>", "<tool_response>", "</tool_call>", "<tool_call>",
+                "</think>", "<think>",
+            ],
+            Self::DeepSeekBpe
+            | Self::DeepSeekV2Bpe
+            | Self::DeepSeekCoderV1Bpe
+            | Self::Hy4Bpe
+            | Self::HyMt2Bpe
+            | Self::Ernie55Bpe => &[
+                "<｜begin▁of▁sentence｜>", "<｜end▁of▁sentence｜>",
+                "<｜tool▁outputs▁begin｜>", "<｜tool▁outputs▁end｜>",
+                "<｜tool▁output▁begin｜>", "<｜tool▁output▁end｜>",
+                "<｜tool▁calls▁begin｜>", "<｜tool▁calls▁end｜>",
+                "<｜tool▁call▁begin｜>", "<｜tool▁call▁end｜>",
+                "<｜fim▁begin｜>", "<｜fim▁hole｜>", "<｜fim▁end｜>", "<｜tool▁sep｜>",
+                "<｜Assistant｜>", "<｜▁pad▁｜>", "<｜User｜>", "<|EOT|>",
+            ],
+            Self::GlmBpe | Self::Glm4Bpe => &[
+                "<|begin_of_transcription|>", "<|end_of_transcription|>",
+                "<|begin_of_image|>", "<|begin_of_video|>", "<|begin_of_audio|>",
+                "<|end_of_image|>", "<|end_of_video|>", "<|end_of_audio|>",
+                "<|begin_of_box|>", "<|code_prefix|>", "<|code_middle|>", "<|code_suffix|>",
+                "<|observation|>", "<|end_of_box|>", "<|endoftext|>", "<|assistant|>",
+                "</tool_response>", "<tool_response>", "<|system|>", "</tool_call>",
+                "<tool_call>", "</arg_value>", "<arg_value>", "<|user|>", "<|image|>",
+                "<|video|>", "</arg_key>", "<arg_key>", "/nothink", "</think>", "<think>",
+                "[gMASK]", "[sMASK]", "[MASK]", "<sop>", "<eop>",
+            ],
+            Self::Llama3Bpe | Self::Llama4Bpe => &[
+                "<|finetune_right_pad_id|>", "<|start_header_id|>", "<|end_header_id|>",
+                "<|begin_of_text|>", "<|header_start|>", "<|end_of_text|>", "<|header_end|>",
+                "<|python_tag|>", "<|eom_id|>", "<|eot_id|>", "<|image|>", "<|eom|>", "<|eot|>",
+            ],
+            Self::MistralTekken | Self::MistralLarge4Bpe | Self::MistralSentencePiece => &[
+                "[/AVAILABLE_TOOLS]", "[AVAILABLE_TOOLS]", "[/SYSTEM_PROMPT]", "[SYSTEM_PROMPT]",
+                "[/TOOL_RESULTS]", "[TOOL_RESULTS]", "[TOOL_CONTENT]", "[TOOL_CALLS]",
+                "[BEGIN_AUDIO]", "[IMG_BREAK]", "[CALL_ID]", "[IMG_END]", "[MIDDLE]",
+                "[PREFIX]", "[SUFFIX]", "[/INST]", "[AUDIO]", "[INST]", "[ARGS]",
+                "<unk>", "<pad>", "[IMG]", "</s>", "<s>",
+            ],
+            Self::KimiTiktoken => &[
+                "<|tool_calls_section_begin|>", "<|tool_calls_section_end|>",
+                "<|tool_call_argument_begin|>", "<|tool_call_result_begin|>",
+                "<|tool_call_result_end|>", "<|tool_call_begin|>", "<|tool_call_end|>",
+                "<|media_content|>", "<|im_assistant|>", "<|media_start|>", "<|media_end|>",
+                "<|media_pad|>", "<|im_middle|>", "<|im_system|>", "<|im_user|>", "<|im_end|>",
+                "</think>", "<think>", "<|bos|>", "<|eos|>", "<|pad|>", "<|unk|>",
+            ],
+            Self::GeminiSentencePiece | Self::Gemma4SentencePiece => &[
+                "<start_of_image>", "<start_of_turn>", "<end_of_image>", "<end_of_turn>",
+                "<mask>", "<pad>", "<eos>", "<bos>", "<unk>",
+            ],
+            Self::CohereBpe | Self::CoherePlusBpe => &[
+                "<|START_OF_TURN_TOKEN|>", "<|END_OF_TURN_TOKEN|>", "<|START_TOOL_RESULT|>",
+                "<|END_TOOL_RESULT|>", "<|START_THINKING|>", "<|END_THINKING|>",
+                "<|CHATBOT_TOKEN|>", "<|START_ACTION|>", "<|SYSTEM_TOKEN|>", "<|END_ACTION|>",
+                "<|USER_TOKEN|>", "<MASK_TOKEN>", "<BOS_TOKEN>", "<EOS_TOKEN>",
+                "<PAD>", "<UNK>", "<CLS>", "<SEP>",
+            ],
+            Self::BertWordPiece | Self::ModernBertBpe => &[
+                "<|endoftext|>", "<|padding|>", "[MASK]", "[PAD]", "[UNK]", "[CLS]", "[SEP]",
+            ],
+            Self::XlmrUnigram
+            | Self::XlmrWhitespaceUnigram
+            | Self::Llama2SentencePiece
+            | Self::GrokSentencePiece
+            | Self::SolarSentencePiece
+            | Self::YiSentencePiece
+            | Self::ErnieSentencePiece
+            | Self::InternLm2SentencePiece
+            | Self::NanbeigeSentencePiece
+            | Self::ErgoSentencePiece => &["<mask>", "<pad>", "<unk>", "</s>", "<s>"],
+        }
+    }
+}
+
+/// Counts tokens while recognizing official model special tokens (`<|im_end|>`, `<|endoftext|>`, `<｜User｜>`, `<s>`, `[CLS]`, etc.)
+/// as 1 token each (matching Hugging Face `Tokenizer.encode(..., add_special_tokens=False)` and `tiktoken.encode(..., allowed_special="all")`).
+/// Default `count_text_tokens` deliberately uses `encode_ordinary` semantics (`0.00 ns` overhead, safe for untrusted user/RAG text).
+#[inline]
+pub fn count_text_tokens_with_special(text: &str, family: TokenizerFamily) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let specials = family.special_tokens();
+    if specials.is_empty() {
+        return count_text_tokens(text, family);
+    }
+
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut total = 0usize;
+    let mut seg_start = 0usize;
+    let mut pos = 0usize;
+
+    while let Some(rel) = memchr::memchr3(b'<', b'[', b'/', &bytes[pos..]) {
+        let idx = pos + rel;
+        let rem = &text[idx..];
+        let mut matched_len = 0usize;
+        for &st in specials {
+            if rem.starts_with(st) {
+                matched_len = st.len();
+                break;
+            }
+        }
+        if matched_len > 0 {
+            if idx > seg_start {
+                total += count_text_tokens(&text[seg_start..idx], family);
+            }
+            total += 1;
+            seg_start = idx + matched_len;
+            pos = seg_start;
+        } else {
+            pos = idx + 1;
+        }
+    }
+
+    if seg_start == 0 {
+        return count_text_tokens(text, family);
+    }
+    if seg_start < len {
+        total += count_text_tokens(&text[seg_start..], family);
+    }
+    total
 }
 
 #[inline]

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anytok_core::{
     CostOptions, FitOptions, NormalizedPayload, audit_directory,
-    bpe::{count_text_tokens, preload_all_exact_tables},
+    bpe::{count_text_tokens, count_text_tokens_with_special, preload_all_exact_tables},
     compare as core_compare, count as core_count, fit_json_payload, global_registry,
     version as core_version, xray as core_xray,
 };
@@ -61,28 +61,46 @@ pub fn version() -> String {
     core_version().to_string()
 }
 
-/// Exact SIMD + zero-copy `mmap` raw text token count across 809 models & 49 embedded official vocabularies.
+/// Exact SIMD + zero-copy `mmap` raw text token count across 810 models & 49 embedded official vocabularies.
+/// Defaults to ordinary-text semantics (`special_tokens = false`, `0.00 ns` overhead, matching `tiktoken.encode_ordinary`);
+/// pass `special_tokens = true` to recognize `<|im_end|>`, `<|endoftext|>`, `<s>`, `[CLS]`, etc. as 1 token.
 #[napi]
-pub fn count_raw(text: String, model: Option<String>) -> Result<u32> {
+pub fn count_raw(text: String, model: Option<String>, special_tokens: Option<bool>) -> Result<u32> {
     let mid = model.as_deref().unwrap_or("openai/gpt-4o");
     let spec = global_registry()
         .resolve(mid)
         .ok_or_else(|| Error::from_reason(format!("Unknown model '{mid}'")))?;
-    Ok(count_text_tokens(&text, spec.tokenizer) as u32)
+    let n = if special_tokens.unwrap_or(false) {
+        count_text_tokens_with_special(&text, spec.tokenizer)
+    } else {
+        count_text_tokens(&text, spec.tokenizer)
+    };
+    Ok(n as u32)
 }
 
 /// Multi-core `rayon` parallel batch token counting (`string[] -> number[]`).
 #[napi]
-pub fn count_batch(texts: Vec<String>, model: Option<String>) -> Result<Vec<u32>> {
+pub fn count_batch(
+    texts: Vec<String>,
+    model: Option<String>,
+    special_tokens: Option<bool>,
+) -> Result<Vec<u32>> {
     let mid = model.as_deref().unwrap_or("openai/gpt-4o");
     let spec = global_registry()
         .resolve(mid)
         .ok_or_else(|| Error::from_reason(format!("Unknown model '{mid}'")))?;
     let fam = spec.tokenizer;
-    Ok(texts
-        .par_iter()
-        .map(|t| count_text_tokens(t, fam) as u32)
-        .collect())
+    if special_tokens.unwrap_or(false) {
+        Ok(texts
+            .par_iter()
+            .map(|t| count_text_tokens_with_special(t, fam) as u32)
+            .collect())
+    } else {
+        Ok(texts
+            .par_iter()
+            .map(|t| count_text_tokens(t, fam) as u32)
+            .collect())
+    }
 }
 
 /// Pre-flight multimodal & chat token count + USD cost estimation (accepts JS Object or JSON/plain string).

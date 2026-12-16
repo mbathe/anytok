@@ -15,8 +15,8 @@ use anytok_core::{
     CompatibilityStatus, CostOptions, FitOptions, FlatRankTable, NormalizedPayload,
     TokenizerFamily, WarningSeverity, audit_directory,
     bpe::{anytok_cache_dir, count_text_with_exact_table, preload_all_exact_tables},
-    compare, count, count_text_tokens, fit_json_payload, global_bpe_table, global_registry,
-    inspect_image_base64_or_data_uri,
+    compare, count, count_text_tokens, count_text_tokens_with_special, fit_json_payload,
+    global_bpe_table, global_registry, inspect_image_base64_or_data_uri,
     simd::{is_pure_ascii_simd, scan_text_stats},
     version, xray,
 };
@@ -109,6 +109,7 @@ struct CliFlags {
     batch: bool,
     dry_run: bool,
     raw_text: bool,
+    special_tokens: bool,
     all_models: bool,
 }
 
@@ -126,6 +127,7 @@ fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
         batch: false,
         dry_run: false,
         raw_text: false,
+        special_tokens: false,
         all_models: false,
     };
 
@@ -182,6 +184,7 @@ fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
             "--batch" => flags.batch = true,
             "--dry-run" => flags.dry_run = true,
             "--raw" => flags.raw_text = true,
+            "--special-tokens" => flags.special_tokens = true,
             "--all" => flags.all_models = true,
             s if s.starts_with('-') && s != "-" => {
                 return Err(format!("Unknown flag '{s}'"));
@@ -200,20 +203,27 @@ fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
 fn read_input_source(positional: Option<&str>) -> Result<String, String> {
     match positional {
         Some("-") | None => {
-            let mut buf = String::new();
+            let mut raw_bytes = Vec::new();
             io::stdin()
-                .read_to_string(&mut buf)
+                .read_to_end(&mut raw_bytes)
                 .map_err(|e| format!("Failed reading stdin: {e}"))?;
-            if buf.trim().is_empty() {
+            if raw_bytes.iter().all(|b| b.is_ascii_whitespace()) {
                 return Err("No input provided (pass a file path or pipe JSON/text via stdin).".into());
             }
-            Ok(buf)
+            Ok(match String::from_utf8(raw_bytes) {
+                Ok(s) => s,
+                Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+            })
         }
         Some(path_or_text) => {
             let p = Path::new(path_or_text);
             if p.exists() {
-                fs::read_to_string(p)
-                    .map_err(|e| format!("Failed to read '{}': {e}", p.display()))
+                let raw_bytes =
+                    fs::read(p).map_err(|e| format!("Failed to read '{}': {e}", p.display()))?;
+                Ok(match String::from_utf8(raw_bytes) {
+                    Ok(s) => s,
+                    Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                })
             } else {
                 Ok(path_or_text.to_string())
             }
@@ -285,7 +295,11 @@ fn cmd_count(args: &[String]) -> Result<(), String> {
             .resolve(target)
             .ok_or_else(|| format!("Unknown model '{target}'"))?;
         let t0 = Instant::now();
-        let raw_tok = count_text_tokens(&raw, spec.tokenizer);
+        let raw_tok = if flags.special_tokens {
+            count_text_tokens_with_special(&raw, spec.tokenizer)
+        } else {
+            count_text_tokens(&raw, spec.tokenizer)
+        };
         let elapsed = t0.elapsed();
         if flags.json_out {
             println!(

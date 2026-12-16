@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anytok_core::{
     CostOptions, FitOptions, NormalizedPayload, audit_directory,
-    bpe::{count_text_tokens, preload_all_exact_tables},
+    bpe::{count_text_tokens, count_text_tokens_with_special, preload_all_exact_tables},
     compare, count, fit_json_payload, global_registry, version as core_version, xray,
 };
 use pyo3::exceptions::PyValueError;
@@ -106,28 +106,46 @@ fn parse_payload_input(payload: &Bound<'_, PyAny>) -> PyResult<(NormalizedPayloa
 
 /// Exact GIL-free raw text token count on any of the 809 models (OpenRouter, Ollama, Bedrock, Vertex, Azure, RAG).
 #[pyfunction]
-#[pyo3(signature = (text, model="openai/gpt-4o"))]
-fn count_raw(py: Python<'_>, text: &str, model: &str) -> PyResult<usize> {
-    let spec = global_registry()
-        .resolve(model)
-        .ok_or_else(|| PyValueError::new_err(format!("Unknown model '{model}'")))?;
-    let fam = spec.tokenizer;
-    Ok(py.allow_threads(|| count_text_tokens(text, fam)))
-}
-
-/// Multi-core `rayon` parallel batch token counting (`list[str] -> list[int]`), releasing the Python GIL.
-#[pyfunction]
-#[pyo3(signature = (texts, model="openai/gpt-4o"))]
-fn count_batch(py: Python<'_>, texts: Vec<String>, model: &str) -> PyResult<Vec<usize>> {
+#[pyo3(signature = (text, model="openai/gpt-4o", special_tokens=false))]
+fn count_raw(py: Python<'_>, text: &str, model: &str, special_tokens: bool) -> PyResult<usize> {
     let spec = global_registry()
         .resolve(model)
         .ok_or_else(|| PyValueError::new_err(format!("Unknown model '{model}'")))?;
     let fam = spec.tokenizer;
     Ok(py.allow_threads(|| {
-        texts
-            .par_iter()
-            .map(|t| count_text_tokens(t, fam))
-            .collect()
+        if special_tokens {
+            count_text_tokens_with_special(text, fam)
+        } else {
+            count_text_tokens(text, fam)
+        }
+    }))
+}
+
+/// Multi-core `rayon` parallel batch token counting (`list[str] -> list[int]`), releasing the Python GIL.
+#[pyfunction]
+#[pyo3(signature = (texts, model="openai/gpt-4o", special_tokens=false))]
+fn count_batch(
+    py: Python<'_>,
+    texts: Vec<String>,
+    model: &str,
+    special_tokens: bool,
+) -> PyResult<Vec<usize>> {
+    let spec = global_registry()
+        .resolve(model)
+        .ok_or_else(|| PyValueError::new_err(format!("Unknown model '{model}'")))?;
+    let fam = spec.tokenizer;
+    Ok(py.allow_threads(|| {
+        if special_tokens {
+            texts
+                .par_iter()
+                .map(|t| count_text_tokens_with_special(t, fam))
+                .collect()
+        } else {
+            texts
+                .par_iter()
+                .map(|t| count_text_tokens(t, fam))
+                .collect()
+        }
     }))
 }
 

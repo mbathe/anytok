@@ -52,8 +52,12 @@ export interface AuditReport {
 }
 
 export declare function version(): string;
-export declare function countRaw(text: string, model?: string): number;
-export declare function countBatch(texts: string[], model?: string): number[];
+export declare function countRaw(text: string, model?: string, specialTokens?: boolean): number;
+export declare function countBatch(
+  texts: string[],
+  model?: string,
+  specialTokens?: boolean
+): number[];
 export declare function count(
   payload: Record<string, unknown> | string,
   options?: CountJsOptions

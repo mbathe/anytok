@@ -2,8 +2,11 @@
 //! ASCII-specialized fast-path pre-tokenization DFAs for all 19 global tokenizer grammars,
 //! exact Unicode General Category + NFC/NFKC/nmt_nfkc normalizers, and zero-regex cache-buster detection.
 
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
 use unicode_general_category::{GeneralCategory, get_general_category};
-use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfkc_quick};
+use unicode_normalization::UnicodeNormalization;
 
 /// Summary statistics gathered in a single SIMD pass over a UTF-8 buffer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -444,6 +447,8 @@ pub enum PretokMode {
     ModernBertByteLevel = 17,
     /// `Flint` (`o200k` camelCase + `\p{N}{1,3}`, without trailing `/` on punctuation)
     OpenAiO200kNoSlash = 18,
+    /// `Qwen 3.5 / 3.8 / 4` (`NFC` + `(?i:'s|...)` + `[\p{L}\p{M}]+` + `\p{N}`)
+    Qwen35 = 19,
 }
 
 impl PretokMode {
@@ -468,6 +473,7 @@ impl PretokMode {
             16 => Self::XlmrWhitespaceUnigram,
             17 => Self::ModernBertByteLevel,
             18 => Self::OpenAiO200kNoSlash,
+            19 => Self::Qwen35,
             _ => Self::OpenAiO200k,
         }
     }
@@ -484,6 +490,7 @@ impl PretokMode {
             | Self::ModernBertByteLevel
             | Self::SentencePieceNoDigitSplit => usize::MAX,
             Self::Qwen
+            | Self::Qwen35
             | Self::MistralTekken
             | Self::SentencePiece
             | Self::SentencePiecePrepend
@@ -509,19 +516,15 @@ impl PretokMode {
     }
 
     #[inline(always)]
-    const fn has_contractions(self) -> bool {
+    const fn has_leading_contractions(self) -> bool {
+        matches!(self, Self::Cl100kLlama3 | Self::Qwen | Self::Qwen35)
+    }
+
+    #[inline(always)]
+    const fn has_trailing_contractions(self) -> bool {
         matches!(
             self,
-            Self::OpenAiO200k
-                | Self::OpenAiO200kNoSlash
-                | Self::SuperBpeO200k
-                | Self::Cl100kLlama3
-                | Self::Qwen
-                | Self::Kimi
-                | Self::Gpt2ByteLevel
-                | Self::ModernBertByteLevel
-                | Self::Gpt2SingleDigit
-                | Self::Falcon3
+            Self::OpenAiO200k | Self::OpenAiO200kNoSlash | Self::SuperBpeO200k | Self::Kimi
         )
     }
 
@@ -540,6 +543,7 @@ impl PretokMode {
                 | Self::MistralTekken
                 | Self::Kimi
                 | Self::DeepSeekV3
+                | Self::Qwen35
         )
     }
 }
@@ -753,7 +757,95 @@ where
     flush_vec(&mut word, on_piece);
 }
 
+struct XlmrPrecompiledTrie {
+    units: Vec<u32>,
+    pool: Vec<u8>,
+}
+
+impl XlmrPrecompiledTrie {
+    fn load() -> Self {
+        const COMPRESSED: &[u8] = include_bytes!("../vocabs/xlmr_precompiled.ezmap");
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(COMPRESSED)
+            .expect("valid xlmr_precompiled.ezmap");
+        let trie_bytes = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
+        let n_units = trie_bytes / 4;
+        let mut units = Vec::with_capacity(n_units);
+        for k in 0..n_units {
+            let off = 4 + k * 4;
+            units.push(u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()));
+        }
+        let pool = raw[4 + trie_bytes..].to_vec();
+        Self { units, pool }
+    }
+
+    #[inline]
+    fn transform(&self, utf8: &[u8], out: &mut Vec<u8>) {
+        let n = utf8.len();
+        let n_units = self.units.len();
+        let units = self.units.as_slice();
+        let pool = self.pool.as_slice();
+        let root_unit = units[0];
+        let root_base = ((root_unit >> 10) << ((root_unit & 0x200) >> 6)) as usize;
+
+        let mut i = 0usize;
+        while i < n {
+            let mut node_pos = root_base;
+            let mut best_val = usize::MAX;
+            let mut best_len = 0usize;
+            let mut j = i;
+
+            while j < n {
+                let c = unsafe { *utf8.get_unchecked(j) } as usize;
+                node_pos ^= c;
+                if node_pos >= n_units {
+                    break;
+                }
+                let u = unsafe { *units.get_unchecked(node_pos) };
+                if ((u & 0x8000_00FF) as usize) != c {
+                    break;
+                }
+                let off = ((u >> 10) << ((u & 0x200) >> 6)) as usize;
+                node_pos ^= off;
+                if (u & 0x100) != 0 && node_pos < n_units {
+                    best_val = (unsafe { *units.get_unchecked(node_pos) } & 0x7FFF_FFFF) as usize;
+                    best_len = j - i + 1;
+                }
+                if off == 0 {
+                    break;
+                }
+                j += 1;
+            }
+
+            if best_len > 0 {
+                if best_val < pool.len() {
+                    let rem = &pool[best_val..];
+                    let nul = memchr::memchr(0, rem).unwrap_or(rem.len());
+                    out.extend_from_slice(&rem[..nul]);
+                }
+                i += best_len;
+            } else {
+                let b0 = utf8[i];
+                let cw = if b0 < 0x80 {
+                    1
+                } else if b0 < 0xE0 {
+                    2
+                } else if b0 < 0xF0 {
+                    3
+                } else {
+                    4
+                }
+                .min(n - i);
+                out.extend_from_slice(&utf8[i..i + cw]);
+                i += cw;
+            }
+        }
+    }
+}
+
+static XLMR_PRECOMPILED_TRIE: OnceLock<XlmrPrecompiledTrie> = OnceLock::new();
+
 /// Exact XLM-RoBERTa / SentencePiece Unigram `Precompiled(nmt_nfkc)` + `Replace(" {2,}", " ")` + `Metaspace`.
+/// Uses the official 237 KB SentencePiece Darts-clone double-array trie (`1,112,064 / 1,112,064` Unicode parity!).
 fn pretokenize_xlmr_unigram<F>(bytes: &[u8], emit_trailing_ws: bool, on_piece: &mut F)
 where
     F: FnMut(&[u8]),
@@ -767,100 +859,21 @@ where
         return;
     }
 
-    // 1. Pre-filter `nmt_nfkc` control deletions, space mappings, and `U+FF5E` preservation,
-    //    then run full-string Unicode `.nfkc()` so multi-codepoint NFD sequences (`e + \u0301 -> é`) compose properly!
-    let text = String::from_utf8_lossy(bytes);
-    let mut pre = String::with_capacity(bytes.len());
-    let mut has_non_ascii = false;
-    let mut has_fullwidth_tilde = false;
-    for ch in text.chars() {
-        let cp = ch as u32;
-        if cp < 0x80 {
-            if matches!(cp as u8, b' ' | b'\t' | b'\n' | 0x0C | b'\r') {
-                pre.push(' ');
-            } else if matches!(cp as u8, 0x00..=0x08 | 0x0B | 0x0E..=0x1F | 0x7F) {
-                continue;
-            } else {
-                pre.push(ch);
-            }
-            continue;
-        }
-        if matches!(cp, 0x80..=0x9F) {
-            continue;
-        }
-        if matches!(
-            cp,
-            0x1680 | 0x200B..=0x200F | 0x2028 | 0x2029 | 0xFEFF | 0xFFFD
-        ) {
-            if cp == 0xFFFD && bytes.len() == 3 {
-                continue;
-            }
-            pre.push(' ');
-            continue;
-        }
-        if cp == 0xFF5E {
-            has_fullwidth_tilde = true;
-        }
-        has_non_ascii = true;
-        pre.push(ch);
-    }
-
-    let norm = if !has_non_ascii
-        || (!has_fullwidth_tilde
-            && is_nfkc_quick(pre.chars()) == IsNormalized::Yes
-            && !pre
-                .chars()
-                .any(|c| c > '\x7F' && get_general_category(c) == GeneralCategory::SpaceSeparator))
-    {
-        pre
-    } else {
-        let mut out = String::with_capacity(pre.len() + 16);
-        if has_fullwidth_tilde {
-            for (idx, seg) in pre.split('\u{FF5E}').enumerate() {
-                if idx > 0 {
-                    out.push('\u{FF5E}');
-                }
-                for nch in seg.nfkc() {
-                    let ncp = nch as u32;
-                    if matches!(ncp, 0x00..=0x08 | 0x0B | 0x0E..=0x1F | 0x7F | 0x80..=0x9F) {
-                        continue;
-                    }
-                    if nch == ' '
-                        || (ncp >= 0x80 && get_general_category(nch) == GeneralCategory::SpaceSeparator)
-                        || matches!(ncp, 0x09 | 0x0A | 0x0C | 0x0D)
-                    {
-                        out.push(' ');
-                    } else {
-                        out.push(nch);
-                    }
-                }
-            }
-        } else {
-            for nch in pre.nfkc() {
-                let ncp = nch as u32;
-                if matches!(ncp, 0x00..=0x08 | 0x0B | 0x0E..=0x1F | 0x7F | 0x80..=0x9F) {
-                    continue;
-                }
-                if nch == ' '
-                    || (ncp >= 0x80 && get_general_category(nch) == GeneralCategory::SpaceSeparator)
-                    || matches!(ncp, 0x09 | 0x0A | 0x0C | 0x0D)
-                {
-                    out.push(' ');
-                } else {
-                    out.push(nch);
-                }
-            }
-        }
-        out
+    let valid_utf8: Cow<'_, str> = match std::str::from_utf8(bytes) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(bytes),
     };
+
+    let trie = XLMR_PRECOMPILED_TRIE.get_or_init(XlmrPrecompiledTrie::load);
+    let mut norm = Vec::with_capacity(valid_utf8.len() + 16);
+    trie.transform(valid_utf8.as_bytes(), &mut norm);
 
     if norm.is_empty() {
         return;
     }
 
-    let nb = norm.as_bytes();
+    let nb = norm.as_slice();
     let nlen = nb.len();
-    let has_literal_metaspace = norm.contains('\u{2581}');
     let mut i = 0usize;
     let mut stack_buf = [0u8; 256];
 
@@ -881,36 +894,15 @@ where
             i += 1;
         }
         let word_slice = &nb[w_start..i];
-        if !has_literal_metaspace {
-            let w_len = word_slice.len();
-            if 1 + w_len <= 256 {
-                stack_buf[0] = b' ';
-                stack_buf[1..1 + w_len].copy_from_slice(word_slice);
-                on_piece(&stack_buf[..1 + w_len]);
-            } else {
-                let mut heap_piece = Vec::with_capacity(1 + w_len);
-                heap_piece.push(b' ');
-                heap_piece.extend_from_slice(word_slice);
-                on_piece(&heap_piece);
-            }
+        let w_len = word_slice.len();
+        if 1 + w_len <= 256 {
+            stack_buf[0] = b' ';
+            stack_buf[1..1 + w_len].copy_from_slice(word_slice);
+            on_piece(&stack_buf[..1 + w_len]);
         } else {
-            // Translate any literal `'▁'` (`\xE2\x96\x81`) inside the word to `b' '` to match inverted `.anytokbpe` table!
-            let mut heap_piece = Vec::with_capacity(1 + word_slice.len());
+            let mut heap_piece = Vec::with_capacity(1 + w_len);
             heap_piece.push(b' ');
-            let mut k = 0usize;
-            while k < word_slice.len() {
-                if k + 3 <= word_slice.len()
-                    && word_slice[k] == 0xE2
-                    && word_slice[k + 1] == 0x96
-                    && word_slice[k + 2] == 0x81
-                {
-                    heap_piece.push(b' ');
-                    k += 3;
-                } else {
-                    heap_piece.push(word_slice[k]);
-                    k += 1;
-                }
-            }
+            heap_piece.extend_from_slice(word_slice);
             on_piece(&heap_piece);
         }
     }
@@ -932,7 +924,7 @@ where
             if matches!(b0, b' ' | b'\t' | b'\n' | 0x0C | b'\r') {
                 saw_ws = true;
                 i += 1;
-            } else if matches!(b0, 0x00..=0x08 | 0x0B | 0x0E..=0x1F | 0x7F) {
+            } else if matches!(b0, 0x01..=0x08 | 0x0B | 0x0E..=0x1F | 0x7F) {
                 i += 1;
             } else {
                 break;
@@ -954,7 +946,7 @@ where
             if matches!(b0, b' ' | b'\t' | b'\n' | 0x0C | b'\r') {
                 break;
             }
-            if matches!(b0, 0x00..=0x08 | 0x0B | 0x0E..=0x1F | 0x7F) {
+            if matches!(b0, 0x01..=0x08 | 0x0B | 0x0E..=0x1F | 0x7F) {
                 i += 1;
                 continue;
             }
@@ -1421,22 +1413,15 @@ where
     let mut i = 0usize;
     let max_dig = mode.max_digits();
     let camel = mode.splits_camelcase();
-    let contr = mode.has_contractions();
+    let leading_contr = mode.has_leading_contractions();
+    let trailing_contr = mode.has_trailing_contractions();
     let slash = mode.punct_absorbs_slash();
-    let trailing_contr = contr
-        && matches!(
-            mode,
-            PretokMode::OpenAiO200k
-                | PretokMode::OpenAiO200kNoSlash
-                | PretokMode::SuperBpeO200k
-                | PretokMode::Kimi
-        );
 
     while i < len {
         let b = bytes[i];
 
-        // 1. Standalone Contractions ('s, 't, 're, 've, 'm, 'll, 'd)
-        if contr && b == b'\'' && i + 1 < len {
+        // 1. Standalone Leading Contractions (`(?i:'s|'t|'re|'ve|'m|'ll|'d)|...` in cl100k, Qwen, GLM, MiMo, Llama3)
+        if leading_contr && b == b'\'' && i + 1 < len {
             if let Some(clen) = match_ascii_contraction(bytes, i) {
                 on_piece(&bytes[i..i + clen]);
                 i += clen;
@@ -1616,17 +1601,14 @@ fn match_ascii_contraction(bytes: &[u8], i: usize) -> Option<usize> {
         return None;
     }
     let n1 = bytes[i + 1] | 0x20;
-    if matches!(n1, b's' | b't' | b'm' | b'd')
-        && (i + 2 == len || !bytes[i + 2].is_ascii_alphabetic())
-    {
+    if matches!(n1, b's' | b't' | b'm' | b'd') {
         return Some(2);
     }
     if i + 2 < len {
         let n2 = bytes[i + 2] | 0x20;
-        if ((n1 == b'r' && n2 == b'e')
+        if (n1 == b'r' && n2 == b'e')
             || (n1 == b'v' && n2 == b'e')
-            || (n1 == b'l' && n2 == b'l'))
-            && (i + 3 == len || !bytes[i + 3].is_ascii_alphabetic())
+            || (n1 == b'l' && n2 == b'l')
         {
             return Some(3);
         }
@@ -1798,14 +1780,14 @@ where
     let mut i = 0usize;
     let max_dig = mode.max_digits();
     let camel = mode.splits_camelcase();
-    let contr = mode.has_contractions();
+    let leading_contr = mode.has_leading_contractions();
     let slash = mode.punct_absorbs_slash();
 
     while i < len {
         let (cp, w) = decode_utf8_at(bytes, i);
         let kind = classify_cp(cp);
 
-        if contr && cp == b'\'' as u32 {
+        if leading_contr && cp == b'\'' as u32 {
             if let Some(clen) = match_ascii_contraction(bytes, i) {
                 on_piece(&bytes[i..i + clen]);
                 i += clen;
@@ -2079,15 +2061,7 @@ fn scan_unicode_word(
         }
     }
 
-    if matches!(
-        mode,
-        PretokMode::OpenAiO200k
-            | PretokMode::OpenAiO200kNoSlash
-            | PretokMode::SuperBpeO200k
-            | PretokMode::Kimi
-    ) && i + 1 < len
-        && bytes[i] == b'\''
-    {
+    if mode.has_trailing_contractions() && i + 1 < len && bytes[i] == b'\'' {
         if let Some(clen) = match_ascii_contraction(bytes, i) {
             i += clen;
         }

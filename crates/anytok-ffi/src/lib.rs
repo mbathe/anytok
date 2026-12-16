@@ -1,6 +1,7 @@
 //! Zero-copy, panic-proof C-ABI FFI (`libanytok.so` / `libanytok.a`) for Go (CGO), C/C++, Zig, .NET, Java, and PHP.
 //! Every `extern "C"` boundary is wrapped in `std::panic::catch_unwind` so no Rust panic can ever crash a Go host runtime.
 
+use std::borrow::Cow;
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -9,7 +10,7 @@ use std::str;
 
 use anytok_core::{
     CostOptions, FitOptions, NormalizedPayload, audit_directory,
-    bpe::{count_text_tokens, preload_all_exact_tables},
+    bpe::{count_text_tokens, count_text_tokens_with_special, preload_all_exact_tables},
     compare, count, fit_json_payload, global_registry, xray,
 };
 use rayon::prelude::*;
@@ -20,6 +21,23 @@ static VERSION_CSTR: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()
 
 /// Error code returned by integer FFI functions when a Rust panic is safely caught at the FFI boundary.
 pub const ANYTOK_ERR_PANIC: i64 = -2;
+
+/// Zero-copy fast-path on valid UTF-8 (`0` allocations); seamlessly falls back to Unicode `U+FFFD`
+/// replacement (`String::from_utf8_lossy`) if caller bytes contain invalid UTF-8 sequences!
+#[inline]
+unsafe fn slice_to_lossy_str<'a>(ptr: *const u8, len: usize) -> Result<Cow<'a, str>, String> {
+    if len == 0 {
+        return Ok(Cow::Borrowed(""));
+    }
+    if ptr.is_null() {
+        return Err("Null pointer with non-zero length".to_string());
+    }
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+    match str::from_utf8(bytes) {
+        Ok(s) => Ok(Cow::Borrowed(s)),
+        Err(_) => Ok(String::from_utf8_lossy(bytes)),
+    }
+}
 
 #[inline]
 unsafe fn slice_to_str<'a>(ptr: *const u8, len: usize) -> Result<&'a str, String> {
@@ -95,7 +113,8 @@ pub extern "C" fn anytok_sync() {
 }
 
 /// Zero-copy raw text token count directly on caller memory (`0` `C.CString` allocations in Go!).
-/// Returns `>= 0` on success, `-1` on invalid UTF-8 / unknown model, or `-2` if an internal panic was caught.
+/// Invalid UTF-8 bytes are automatically decoded lossily (`U+FFFD`) with zero overhead on valid UTF-8.
+/// Returns `>= 0` on success, `-1` on unknown model / null pointer, or `-2` if an internal panic was caught.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn anytok_count_raw_slice(
     text_ptr: *const u8,
@@ -103,8 +122,22 @@ pub unsafe extern "C" fn anytok_count_raw_slice(
     model_ptr: *const u8,
     model_len: usize,
 ) -> i64 {
+    unsafe { anytok_count_raw_slice_ext(text_ptr, text_len, model_ptr, model_len, 0) }
+}
+
+/// Extended zero-copy raw text token count with explicit `allow_special` flag:
+/// - `allow_special == 0` (default): ordinary plain-text tokenization (`0.00 ns` overhead, like `tiktoken.encode_ordinary`).
+/// - `allow_special != 0`: recognizes official special tokens (`<|im_end|>`, `<|endoftext|>`, `<｜User｜>`, `<s>`, `[CLS]`) as 1 token.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_count_raw_slice_ext(
+    text_ptr: *const u8,
+    text_len: usize,
+    model_ptr: *const u8,
+    model_len: usize,
+    allow_special: i32,
+) -> i64 {
     match catch_unwind(AssertUnwindSafe(|| {
-        let Ok(text) = (unsafe { slice_to_str(text_ptr, text_len) }) else {
+        let Ok(text) = (unsafe { slice_to_lossy_str(text_ptr, text_len) }) else {
             return -1;
         };
         let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
@@ -114,7 +147,11 @@ pub unsafe extern "C" fn anytok_count_raw_slice(
         let Some(spec) = global_registry().resolve(model_id) else {
             return -1;
         };
-        count_text_tokens(text, spec.tokenizer) as i64
+        if allow_special != 0 {
+            count_text_tokens_with_special(&text, spec.tokenizer) as i64
+        } else {
+            count_text_tokens(&text, spec.tokenizer) as i64
+        }
     })) {
         Ok(v) => v,
         Err(_) => ANYTOK_ERR_PANIC,
@@ -149,19 +186,28 @@ pub unsafe extern "C" fn anytok_count_batch_slices(
 
         let ptrs = unsafe { slice::from_raw_parts(text_ptrs, num_items) };
         let lens = unsafe { slice::from_raw_parts(text_lens, num_items) };
-        let mut slices = Vec::with_capacity(num_items);
+        let mut raw_slices = Vec::with_capacity(num_items);
         for i in 0..num_items {
-            let Ok(s) = (unsafe { slice_to_str(ptrs[i], lens[i]) }) else {
+            if lens[i] > 0 && ptrs[i].is_null() {
                 return -1;
+            }
+            let b = if lens[i] == 0 {
+                &[][..]
+            } else {
+                unsafe { slice::from_raw_parts(ptrs[i], lens[i]) }
             };
-            slices.push(s);
+            raw_slices.push(b);
         }
 
         let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
         out.par_iter_mut()
-            .zip(slices.par_iter())
-            .for_each(|(dst, s)| {
-                *dst = count_text_tokens(s, fam) as u64;
+            .zip(raw_slices.par_iter())
+            .for_each(|(dst, &b)| match str::from_utf8(b) {
+                Ok(s) => *dst = count_text_tokens(s, fam) as u64,
+                Err(_) => {
+                    let lossy = String::from_utf8_lossy(b);
+                    *dst = count_text_tokens(&lossy, fam) as u64;
+                }
             });
         0
     })) {
@@ -207,24 +253,25 @@ pub unsafe extern "C" fn anytok_count_batch_packed(
             unsafe { slice::from_raw_parts(blob_ptr, total_bytes) }
         };
 
-        let mut slices = Vec::with_capacity(num_items);
+        let mut raw_slices = Vec::with_capacity(num_items);
         for i in 0..num_items {
             let s_off = offsets[i];
             let e_off = offsets[i + 1];
             if e_off < s_off || e_off > blob.len() {
                 return -1;
             }
-            let Ok(s) = str::from_utf8(&blob[s_off..e_off]) else {
-                return -1;
-            };
-            slices.push(s);
+            raw_slices.push(&blob[s_off..e_off]);
         }
 
         let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
         out.par_iter_mut()
-            .zip(slices.par_iter())
-            .for_each(|(dst, s)| {
-                *dst = count_text_tokens(s, fam) as u64;
+            .zip(raw_slices.par_iter())
+            .for_each(|(dst, &b)| match str::from_utf8(b) {
+                Ok(s) => *dst = count_text_tokens(s, fam) as u64,
+                Err(_) => {
+                    let lossy = String::from_utf8_lossy(b);
+                    *dst = count_text_tokens(&lossy, fam) as u64;
+                }
             });
         0
     })) {
@@ -244,9 +291,9 @@ pub unsafe extern "C" fn anytok_count_json(
     out_len: *mut usize,
 ) -> *mut c_char {
     guarded_c_json(out_len, || {
-        let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
+        let raw = unsafe { slice_to_lossy_str(payload_ptr, payload_len) }?;
         let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?;
-        let norm = parse_payload_str(raw);
+        let norm = parse_payload_str(&raw);
         count(
             &norm,
             model,
@@ -269,9 +316,9 @@ pub unsafe extern "C" fn anytok_xray_json(
     out_len: *mut usize,
 ) -> *mut c_char {
     guarded_c_json(out_len, || {
-        let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
+        let raw = unsafe { slice_to_lossy_str(payload_ptr, payload_len) }?;
         let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?;
-        let norm = parse_payload_str(raw);
+        let norm = parse_payload_str(&raw);
         xray(
             &norm,
             model,
@@ -292,8 +339,8 @@ pub unsafe extern "C" fn anytok_compare_json(
     out_len: *mut usize,
 ) -> *mut c_char {
     guarded_c_json(out_len, || -> Result<_, String> {
-        let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
-        let norm = parse_payload_str(raw);
+        let raw = unsafe { slice_to_lossy_str(payload_ptr, payload_len) }?;
+        let norm = parse_payload_str(&raw);
         let explicit: Option<Vec<String>> = if all_models != 0 {
             Some(
                 global_registry()

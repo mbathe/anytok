@@ -10,7 +10,7 @@
 **Ultra-fast, 100% local, zero-latency pre-flight LLM & RAG token counter, multimodal context X-Ray, 809-model cost matrix (100% of OpenRouter, Ollama, Bedrock, Vertex, Azure & RAG Embeddings), and AST-safe budget fitter in Rust.**
 
 > OpenRouter, `genai-prices`, and `models.dev` tell you what an LLM request cost **after** you send it.  
-> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 49 official ByteLevel BPE, SentencePiece, SuperBPE, BERT WordPiece, ModernBERT, and XLM-RoBERTa Unigram Viterbi vocabularies (6.57 million rules across 19 pre-tokenization & Unicode NFC/NFKC/NFD/nmt_nfkc grammars)** and **810 canonical model specifications + universal multi-cloud/GGUF normalizer**, certified at **100.0000% bit-for-bit parity across 191 real source/doc/translation files (`+0.0000%` drift on Go tabs, multi-space digits, French/CJK Unicode, and blank lines) AND all 162 public official Hugging Face repositories (`648 / 648` tests, `+0` token error)** at up to **1.40 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
+> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 49 official ByteLevel BPE, SentencePiece, SuperBPE, BERT WordPiece, ModernBERT, and XLM-RoBERTa Unigram Viterbi vocabularies + `precompiled_charsmap` trie (6.57 million rules across 20 pre-tokenization & Unicode NFC/NFKC/NFD/nmt_nfkc grammars)** and **810 canonical model specifications + universal multi-cloud/GGUF normalizer**, certified at **100.0000% bit-for-bit parity across all `1,112,064` Unicode codepoints (`U+0000..=U+10FFFF`, `+0` diff), 193 real source/doc/torture files (`+0.0000%` drift), AND all 162 public official Hugging Face repositories (`648 / 648` tests, `+0` token error)** at up to **1.40 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
 
 ---
 
@@ -24,7 +24,7 @@
 6. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` without ever orphaning a `tool_call` / `tool_result` pair (zero HTTP 400 errors).
 7. **Native Python (`PyO3` ABI3) & Node.js / Bun / TypeScript (`N-API`) SDKs** — Releases the Python GIL (`0.68 ms` vs `tiktoken` `46.0 ms` on 1 MB in Python — **67.6x faster**!) and runs natively in Node.js (`0.99 ms` / MB) and Bun (`0.48 ms` / MB) with full TypeScript `.d.ts` and PEP 561 `.pyi` typings plus multi-core `rayon` batch counting (`count_batch` / `countBatch`).
 8. **Built-in Model Context Protocol Server (`anytok mcp`)** — Zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit` directly to Claude Code, Claude Desktop, Cursor, Windsurf, Zed, Cline, and Antigravity.
-9. **Turnkey Panic-Safe Go 1.27.4 SDK (`go get github.com/mbathe/anytok/sdks/go@v0.7.0` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships a stripped `.llvmbc`-clean static `libanytok.a` directly inside the Go module for zero-setup `go get`, isolates every `extern "C"` boundary with `std::panic::catch_unwind` so a Rust panic can never crash a Go host runtime, and counts 1 MB in **`0.410 ms` (`2.55 GB/s`, `0 B/op`, `0 allocs/op`)**, or **`79.8 µs`** over Unix Domain Socket via `anytok serve` for `CGO_ENABLED=0` containers.
+9. **Cross-Platform Turnkey Panic-Safe Go 1.27.4 SDK (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships `.llvmbc`-stripped static `libanytok.a` archives for Linux (x86_64 & ARM64) and macOS (Apple Silicon & Intel) directly inside the Go module for zero-setup `go get github.com/mbathe/anytok/sdks/go@v0.8.0`, handles arbitrary/invalid UTF-8 bytes lossily (`U+FFFD`) without error (`0.00 ns` overhead on valid UTF-8), isolates every `extern "C"` boundary with `std::panic::catch_unwind`, and counts 1 MB in **`0.410 ms` (`2.55 GB/s`, `0 B/op`, `0 allocs/op`)**.
 
 ---
 
@@ -177,7 +177,7 @@ cargo build --release -p anytok-cli
 
 ```bash
 # Install prebuilt Linux x86_64 ABI3 wheel directly from GitHub Releases (or build locally via `maturin develop --release`)
-pip install https://github.com/mbathe/anytok/releases/download/v0.7.0/anytok-0.7.0-cp38-abi3-manylinux_2_34_x86_64.whl
+pip install https://github.com/mbathe/anytok/releases/download/v0.8.0/anytok-0.8.0-cp38-abi3-manylinux_2_34_x86_64.whl
 ```
 
 ```python
@@ -200,7 +200,7 @@ audit = anytok.audit(".")
 
 ```bash
 # Install directly from GitHub Releases (includes native N-API addon + TypeScript .d.ts)
-npm install https://github.com/mbathe/anytok/releases/download/v0.7.0/anytok-0.7.0.tgz
+npm install https://github.com/mbathe/anytok/releases/download/v0.8.0/anytok-0.8.0.tgz
 ```
 
 ```ts
@@ -215,12 +215,12 @@ const trimmed = fit(payload, { model: "openai/gpt-4o", maxInputTokens: 4000 });
 
 ### 4. Go 1.27.4 SDK (`sdks/go` — Static Zero-Alloc CGO & `CGO_ENABLED=0` Unix-Socket / HTTP Client)
 
-#### Option A: Turnkey In-Process Static CGO (`go 1.27.4`, `0.410 ms` / 1 MB = `2.55 GB/s`, `0 B/op`, `0 allocs/op`, `catch_unwind` Panic-Safe)
+#### Option A: Turnkey Cross-Platform Static CGO (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64` — `0.410 ms` / 1 MB = `2.55 GB/s`, `0 B/op`, `0 allocs/op`, `catch_unwind` Panic-Safe)
 
-Installable directly via `go get` with zero external build steps (`libanytok.a` is embedded inside `sdks/go/prebuilt/`, stripped of `.llvmbc`, and every C-ABI entrypoint is wrapped in `std::panic::catch_unwind`):
+Installable directly via `go get` on **Linux (Intel/AMD & ARM64)** and **macOS (Apple Silicon & Intel)** with zero external build steps (`libanytok.a` is embedded inside `sdks/go/prebuilt/{linux_amd64,linux_arm64,darwin_arm64,darwin_amd64}/`, invalid UTF-8 byte sequences are decoded lossily via `U+FFFD` without error, and every C-ABI entrypoint is wrapped in `std::panic::catch_unwind`):
 
 ```bash
-go get github.com/mbathe/anytok/sdks/go@v0.7.0
+go get github.com/mbathe/anytok/sdks/go@v0.8.0
 ```
 
 ```go
@@ -232,13 +232,26 @@ import (
 )
 
 func main() {
-	// Zero C.CString heap allocation — borrows Go string memory directly via unsafe.StringData!
+	// Zero C.CString heap allocation — borrows Go string/slice memory directly!
 	tokens, _ := anytok.CountRaw("pub fn main() {}", "deepseek/deepseek-v4-pro")
+	fromBytes, _ := anytok.CountRawBytes([]byte("raw bytes (even non-UTF-8 safe)"), "BAAI/bge-m3")
+	withSpecial, _ := anytok.CountRawSpecial("Hello<|im_end|>", "qwen/qwen4-max")
 	batch, _ := anytok.CountBatch([]string{"doc 1", "doc 2"}, "BAAI/bge-m3")
 	res, _ := anytok.Count(payloadJSON, anytok.CountOptions{Model: "openai/gpt-5.4", OutputTokens: 500})
-	fmt.Println(tokens, batch, res.InputTokens, res.Cost.TotalCostUSD)
+	fmt.Println(tokens, fromBytes, withSpecial, batch, res.InputTokens, res.Cost.TotalCostUSD)
 }
 ```
+
+### Special Tokens & Invalid UTF-8 Policy
+
+- **Ordinary Text by Default (`0.00 ns` overhead)**: `anytok.count_raw` / `anytok.CountRaw` / `anytok count --raw` deliberately follow **`tiktoken.encode_ordinary` semantics** by default: literal control strings inside untrusted user or RAG text (such as `"<|im_end|>"` or `"<|endoftext|>"`) are tokenized as ordinary plain text (`"<|im_end|>"` -> `6` tokens on Qwen), adding **zero (`0.00 ns`) special-token scan overhead** on source code, HTML, or JSON, while structured chat counting (`anytok.count` / `anytok.xray`) accounts for chat framing tokens automatically.
+- **Opt-In Special Token Recognition (`1` token per control tag)**: When counting pre-templated raw prompts (ChatML, Llama, DeepSeek, Mistral) or matching Hugging Face `Tokenizer.encode(..., add_special_tokens=False)` on strings containing control tokens, enable special-token mode explicitly:
+  - **Go**: `anytok.CountRawSpecial(text, model)`
+  - **Python**: `anytok.count_raw(text, model=..., special_tokens=True)` / `anytok.count_batch(texts, model=..., special_tokens=True)`
+  - **Node.js / TS**: `countRaw(text, model, true)` / `countBatch(texts, model, true)`
+  - **CLI**: `anytok count --raw <file> --model <model> --special-tokens`
+  - **C FFI**: `anytok_count_raw_slice_ext(ptr, len, model_ptr, model_len, 1)`
+- **Lossy Invalid-UTF-8 Safety (`0.00 ns` overhead on valid UTF-8)**: Valid UTF-8 slices run zero-copy (`std::str::from_utf8`); if an input `string` or `[]byte` contains invalid UTF-8 bytes, FFI and CLI endpoints automatically fall back to standard Unicode `U+FFFD` replacement (`String::from_utf8_lossy`) instead of failing with an error.
 
 #### Option B: Pure-Go (`CGO_ENABLED=0`) Sidecar Client + `anytok serve` (`79.8 µs` over Unix Socket)
 
