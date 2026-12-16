@@ -587,9 +587,11 @@ fn strip_quant_and_wrapper_suffixes(slug: &str) -> String {
 /// Deterministic architecture-level fallback mapping arbitrary Hugging Face GGUF repos,
 /// community fine-tunes, and regional cloud endpoints to their exact embedded tokenizer family!
 fn infer_canonical_family_target(clean: &str) -> Option<&'static str> {
-    // 1. Embeddings (XLM-R Unigram vs BERT WordPiece vs Qwen/OpenAI/Gemini/Cohere/Voyage)
-    if clean.contains("bge-m3")
-        || clean.contains("multilingual-e5")
+    // 1. Embeddings (BGE-M3 vs XLM-R WhitespaceSplit Unigram vs BERT WordPiece vs Qwen/OpenAI/Gemini/Cohere/Voyage)
+    if clean.contains("bge-m3") {
+        return Some("baai/bge-m3");
+    }
+    if clean.contains("multilingual-e5")
         || clean.contains("xlm-roberta")
         || clean.contains("jina-embeddings-v3")
         || clean.contains("arctic-embed-m-v2")
@@ -598,7 +600,7 @@ fn infer_canonical_family_target(clean: &str) -> Option<&'static str> {
         || clean.contains("paraphrase-multilingual")
         || clean.contains("nomic-embed-text-v2")
     {
-        return Some("baai/bge-m3");
+        return Some("intfloat/multilingual-e5-large");
     }
     if clean.contains("bge-")
         || clean.contains("nomic-embed")
@@ -686,7 +688,21 @@ fn infer_canonical_family_target(clean: &str) -> Option<&'static str> {
         return Some("deepseek/deepseek-v4-pro");
     }
 
-    // 4. Qwen / GLM / Kimi / MiniMax / Hunyuan / ERNIE / Yi / Ling / MiniCPM
+    // 4. Qwen 3.5+ / 4 (248k) vs Qwen 2.5 / 3.0 (152k), GLM, Kimi, MiniMax, Hunyuan, ERNIE, Yi, Ling, MiniCPM
+    if clean.contains("qwen3.5")
+        || clean.contains("qwen3.6")
+        || clean.contains("qwen3.7")
+        || clean.contains("qwen3.8")
+        || clean.contains("qwen-3.5")
+        || clean.contains("qwen-3.6")
+        || clean.contains("qwen-3.7")
+        || clean.contains("qwen-3.8")
+        || clean.contains("qwen4")
+        || clean.contains("qwen-4")
+        || clean.contains("daisyrose")
+    {
+        return Some("qwen/qwen4-35b-a3b");
+    }
     if clean.contains("qwen")
         || clean.contains("qwq")
         || clean.contains("mimo")
@@ -699,7 +715,7 @@ fn infer_canonical_family_target(clean: &str) -> Option<&'static str> {
         || clean.contains("deepscaler")
         || clean.contains("deepcoder")
     {
-        return Some("qwen/qwen4-35b-a3b");
+        return Some("qwen/qwen3-32b");
     }
     if clean.contains("glm-4.5")
         || clean.contains("glm-4.6")

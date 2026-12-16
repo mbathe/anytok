@@ -1,4 +1,4 @@
-# OpenRouter Complete Live Model Catalog (473 / 473 Certified in `anytok v0.3.0`)
+# OpenRouter Complete Live Model Catalog (473 / 473 Certified in `anytok v0.4.1`)
 
 Every active model on OpenRouter (`473 / 473` across 65 providers), including `:batch`, `:free`, `:tee`, dynamic `~provider/...` aliases, and routing modifiers (`:online`, `:nitro`, `:floor`, `:extended`), is embedded and verified out of the box in the standalone `anytok` binary with zero runtime downloads.
 
@@ -7,14 +7,14 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 | Provider | Count | Embedded `anytok` Tokenizers |
 | :--- | ---: | :--- |
 | `openai` | **92** | `o200k_base` |
-| `google` | **53** | `gemini_sentence_piece` |
-| `qwen` | **48** | `qwen_bpe` |
+| `google` | **53** | `gemini_sentence_piece`, `gemma4_sentence_piece` |
+| `qwen` | **48** | `qwen35_bpe`, `qwen_bpe` |
 | `anthropic` | **34** | `claude_bpe` |
 | `z-ai` | **23** | `glm4_bpe`, `glm_bpe` |
 | `deepseek` | **20** | `deep_seek_bpe` |
-| `mistralai` | **19** | `mistral_tekken` |
+| `mistralai` | **19** | `mistral_large4_bpe`, `mistral_tekken` |
 | `meta` | **11** | `llama4_bpe` |
-| `nvidia` | **10** | `deep_seek_bpe`, `llama3_bpe` |
+| `nvidia` | **10** | `llama3_bpe`, `mistral_tekken` |
 | `x-ai` | **9** | `grok_sentence_piece` |
 | `meta-llama` | **7** | `llama3_bpe`, `llama4_bpe` |
 | `moonshotai` | **7** | `kimi_tiktoken` |
@@ -23,10 +23,10 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 | `amazon` | **6** | `ergo_sentence_piece`, `o200k_base` |
 | `minimax` | **6** | `mini_max_bpe` |
 | `thinkingmachines` | **6** | `inkling2_bpe`, `o200k_base` |
-| `cohere` | **5** | `cohere_bpe` |
+| `cohere` | **5** | `cohere_bpe`, `cohere_plus_bpe` |
 | `inclusionai` | **5** | `ling_bpe` |
 | `perplexity` | **5** | `deep_seek_bpe`, `llama3_bpe` |
-| `tencent` | **5** | `hunyuan_bpe` |
+| `tencent` | **5** | `hunyuan_bpe`, `hy4_bpe`, `hy_mt2_bpe` |
 | `~google` | **5** | `gemini_sentence_piece` |
 | `~openai` | **5** | `o200k_base` |
 | `morph` | **4** | `o200k_base` |
@@ -37,10 +37,10 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 | `~deepseek` | **4** | `deep_seek_bpe` |
 | `~z-ai` | **4** | `glm_bpe` |
 | `bytedance-seed` | **3** | `qwen_bpe` |
-| `liquid` | **3** | `lfm_bpe` |
+| `liquid` | **3** | `lfm3_bpe` |
 | `thedrummer` | **3** | `mistral_tekken` |
 | `upstage` | **3** | `solar_sentence_piece` |
-| `baidu` | **2** | `ernie_sentence_piece` |
+| `baidu` | **2** | `ernie55_bpe` |
 | `inference-net` | **2** | `granite_bpe`, `llama3_bpe` |
 | `perceptron` | **2** | `o200k_base` |
 | `prism-ml` | **2** | `qwen_bpe` |
@@ -53,14 +53,14 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 | `elorian` | **1** | `o200k_base` |
 | `fireworks` | **1** | `o200k_base` |
 | `gryphe` | **1** | `llama2_sentence_piece` |
-| `ibm-granite` | **1** | `granite_bpe` |
+| `ibm-granite` | **1** | `granite4_bpe` |
 | `juice` | **1** | `o200k_base` |
 | `kt` | **1** | `o200k_base` |
 | `microsoft` | **1** | `cl100k_base` |
 | `motif-technologies` | **1** | `motif_bpe` |
 | `nousresearch` | **1** | `llama3_bpe` |
 | `particle-ai` | **1** | `o200k_base` |
-| `radixark` | **1** | `qwen_bpe` |
+| `radixark` | **1** | `qwen35_bpe` |
 | `recursive` | **1** | `flint_bpe` |
 | `reflection` | **1** | `qwen_bpe` |
 | `ricursiveai` | **1** | `cl100k_base` |
@@ -207,12 +207,12 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 | 120 | `google/gemini-3.5-flash:batch` | `gemini_sentence_piece` | `1,048,576` | Yes | $0.750 / $4.500 |
 | 121 | `google/gemini-3.1-flash-lite` | `gemini_sentence_piece` | `1,048,576` | Yes | $0.250 / $1.500 |
 | 122 | `google/gemini-3.1-flash-lite:batch` | `gemini_sentence_piece` | `1,048,576` | Yes | $0.125 / $0.750 |
-| 123 | `google/gemma-4-26b-a4b-it` | `gemini_sentence_piece` | `262,144` | Yes | $0.090 / $0.270 |
-| 124 | `google/gemma-4-26b-a4b-it:free` | `gemini_sentence_piece` | `262,144` | Yes | $0.000 / $0.000 |
-| 125 | `google/gemma-4-26b-a4b-it:tee` | `gemini_sentence_piece` | `262,144` | Yes | $0.032 / $0.117 |
-| 126 | `google/gemma-4-31b-it` | `gemini_sentence_piece` | `262,144` | Yes | $0.200 / $0.400 |
-| 127 | `google/gemma-4-31b-it:free` | `gemini_sentence_piece` | `262,144` | Yes | $0.000 / $0.000 |
-| 128 | `google/gemma-4-31b-it:tee` | `gemini_sentence_piece` | `131,072` | Yes | $0.096 / $0.296 |
+| 123 | `google/gemma-4-26b-a4b-it` | `gemma4_sentence_piece` | `262,144` | Yes | $0.090 / $0.270 |
+| 124 | `google/gemma-4-26b-a4b-it:free` | `gemma4_sentence_piece` | `262,144` | Yes | $0.000 / $0.000 |
+| 125 | `google/gemma-4-26b-a4b-it:tee` | `gemma4_sentence_piece` | `262,144` | Yes | $0.032 / $0.117 |
+| 126 | `google/gemma-4-31b-it` | `gemma4_sentence_piece` | `262,144` | Yes | $0.200 / $0.400 |
+| 127 | `google/gemma-4-31b-it:free` | `gemma4_sentence_piece` | `262,144` | Yes | $0.000 / $0.000 |
+| 128 | `google/gemma-4-31b-it:tee` | `gemma4_sentence_piece` | `131,072` | Yes | $0.096 / $0.296 |
 | 129 | `google/lyria-3-pro-preview` | `gemini_sentence_piece` | `1,048,576` | Yes | $0.000 / $0.000 |
 | 130 | `google/lyria-3-clip-preview` | `gemini_sentence_piece` | `1,048,576` | Yes | $0.000 / $0.000 |
 | 131 | `google/gemini-3.1-flash-lite-preview` | `gemini_sentence_piece` | `1,048,576` | Yes | $0.250 / $1.500 |
@@ -235,37 +235,37 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 
 | # | OpenRouter Model ID (`--model`) | Tokenizer Family | Context Window | Vision | Input / Output (per 1M) |
 | ---: | :--- | :--- | ---: | :---: | ---: |
-| 146 | `qwen/qwen3.8-flash-next` | `qwen_bpe` | `262,144` | Yes | $0.150 / $0.500 |
-| 147 | `qwen/qwen4-35b-a3b` | `qwen_bpe` | `1,048,576` | Yes | $0.024 / $0.144 |
-| 148 | `qwen/qwen4-35b-a3b:tee` | `qwen_bpe` | `1,048,576` | Yes | $0.029 / $0.175 |
-| 149 | `qwen/qwen4-max` | `qwen_bpe` | `1,000,000` | Yes | $1.425 / $4.275 |
-| 150 | `qwen/qwen3.8-max-prime` | `qwen_bpe` | `1,000,000` | Yes | $4.000 / $12.000 |
-| 151 | `qwen/qwen3.8-omni-flash` | `qwen_bpe` | `1,000,000` | Yes | $0.150 / $0.470 |
-| 152 | `qwen/qwen3.8-max-0902` | `qwen_bpe` | `1,000,000` | Yes | $2.000 / $6.000 |
-| 153 | `qwen/qwen3.8-max-0902:batch` | `qwen_bpe` | `262,144` | Yes | $1.150 / $3.450 |
-| 154 | `qwen/qwen3.8-flash` | `qwen_bpe` | `1,000,000` | Yes | $0.150 / $0.470 |
-| 155 | `qwen/qwen3.8-27b` | `qwen_bpe` | `1,024,000` | Yes | $0.035 / $1.500 |
-| 156 | `qwen/qwen3.8-27b:batch` | `qwen_bpe` | `262,144` | Yes | $0.160 / $2.000 |
-| 157 | `qwen/qwen3.8-27b:tee` | `qwen_bpe` | `262,144` | Yes | $0.060 / $1.250 |
-| 158 | `qwen/qwen3.8-2.4t-a95b` | `qwen_bpe` | `1,000,000` | No | $2.000 / $6.000 |
-| 159 | `qwen/qwen3.7-flash` | `qwen_bpe` | `1,000,000` | Yes | $0.030 / $0.130 |
-| 160 | `qwen/qwen3.7-plus` | `qwen_bpe` | `1,000,000` | Yes | $0.320 / $1.280 |
-| 161 | `qwen/qwen3.7-plus:batch` | `qwen_bpe` | `262,144` | Yes | $0.230 / $0.920 |
-| 162 | `qwen/qwen3.7-max` | `qwen_bpe` | `1,000,000` | No | $1.475 / $4.425 |
-| 163 | `qwen/qwen3.5-plus-20260420` | `qwen_bpe` | `1,000,000` | Yes | $0.300 / $1.800 |
-| 164 | `qwen/qwen3.6-flash` | `qwen_bpe` | `1,000,000` | Yes | $0.188 / $1.125 |
-| 165 | `qwen/qwen3.6-35b-a3b` | `qwen_bpe` | `262,144` | Yes | $0.120 / $0.900 |
-| 166 | `qwen/qwen3.6-27b` | `qwen_bpe` | `262,144` | Yes | $0.320 / $3.200 |
-| 167 | `qwen/qwen3.6-27b:tee` | `qwen_bpe` | `262,144` | Yes | $0.249 / $2.430 |
-| 168 | `qwen/qwen3.6-plus` | `qwen_bpe` | `1,000,000` | Yes | $0.325 / $1.950 |
-| 169 | `qwen/qwen3.5-9b` | `qwen_bpe` | `262,144` | Yes | $0.085 / $0.125 |
-| 170 | `qwen/qwen3.5-35b-a3b` | `qwen_bpe` | `262,144` | Yes | $0.065 / $0.750 |
-| 171 | `qwen/qwen3.5-27b` | `qwen_bpe` | `262,144` | Yes | $0.260 / $2.600 |
-| 172 | `qwen/qwen3.5-27b:tee` | `qwen_bpe` | `262,144` | Yes | $0.180 / $1.500 |
-| 173 | `qwen/qwen3.5-122b-a10b` | `qwen_bpe` | `262,144` | Yes | $0.260 / $2.080 |
-| 174 | `qwen/qwen3.5-flash-02-23` | `qwen_bpe` | `1,000,000` | Yes | $0.065 / $0.260 |
-| 175 | `qwen/qwen3.5-plus-02-15` | `qwen_bpe` | `1,000,000` | Yes | $0.260 / $1.560 |
-| 176 | `qwen/qwen3.5-397b-a17b` | `qwen_bpe` | `262,144` | Yes | $0.600 / $3.600 |
+| 146 | `qwen/qwen3.8-flash-next` | `qwen35_bpe` | `262,144` | Yes | $0.150 / $0.500 |
+| 147 | `qwen/qwen4-35b-a3b` | `qwen35_bpe` | `1,048,576` | Yes | $0.024 / $0.144 |
+| 148 | `qwen/qwen4-35b-a3b:tee` | `qwen35_bpe` | `1,048,576` | Yes | $0.029 / $0.175 |
+| 149 | `qwen/qwen4-max` | `qwen35_bpe` | `1,000,000` | Yes | $1.425 / $4.275 |
+| 150 | `qwen/qwen3.8-max-prime` | `qwen35_bpe` | `1,000,000` | Yes | $4.000 / $12.000 |
+| 151 | `qwen/qwen3.8-omni-flash` | `qwen35_bpe` | `1,000,000` | Yes | $0.150 / $0.470 |
+| 152 | `qwen/qwen3.8-max-0902` | `qwen35_bpe` | `1,000,000` | Yes | $2.000 / $6.000 |
+| 153 | `qwen/qwen3.8-max-0902:batch` | `qwen35_bpe` | `262,144` | Yes | $1.150 / $3.450 |
+| 154 | `qwen/qwen3.8-flash` | `qwen35_bpe` | `1,000,000` | Yes | $0.150 / $0.470 |
+| 155 | `qwen/qwen3.8-27b` | `qwen35_bpe` | `1,024,000` | Yes | $0.035 / $1.500 |
+| 156 | `qwen/qwen3.8-27b:batch` | `qwen35_bpe` | `262,144` | Yes | $0.160 / $2.000 |
+| 157 | `qwen/qwen3.8-27b:tee` | `qwen35_bpe` | `262,144` | Yes | $0.060 / $1.250 |
+| 158 | `qwen/qwen3.8-2.4t-a95b` | `qwen35_bpe` | `1,000,000` | No | $2.000 / $6.000 |
+| 159 | `qwen/qwen3.7-flash` | `qwen35_bpe` | `1,000,000` | Yes | $0.030 / $0.130 |
+| 160 | `qwen/qwen3.7-plus` | `qwen35_bpe` | `1,000,000` | Yes | $0.320 / $1.280 |
+| 161 | `qwen/qwen3.7-plus:batch` | `qwen35_bpe` | `262,144` | Yes | $0.230 / $0.920 |
+| 162 | `qwen/qwen3.7-max` | `qwen35_bpe` | `1,000,000` | No | $1.475 / $4.425 |
+| 163 | `qwen/qwen3.5-plus-20260420` | `qwen35_bpe` | `1,000,000` | Yes | $0.300 / $1.800 |
+| 164 | `qwen/qwen3.6-flash` | `qwen35_bpe` | `1,000,000` | Yes | $0.188 / $1.125 |
+| 165 | `qwen/qwen3.6-35b-a3b` | `qwen35_bpe` | `262,144` | Yes | $0.120 / $0.900 |
+| 166 | `qwen/qwen3.6-27b` | `qwen35_bpe` | `262,144` | Yes | $0.320 / $3.200 |
+| 167 | `qwen/qwen3.6-27b:tee` | `qwen35_bpe` | `262,144` | Yes | $0.249 / $2.430 |
+| 168 | `qwen/qwen3.6-plus` | `qwen35_bpe` | `1,000,000` | Yes | $0.325 / $1.950 |
+| 169 | `qwen/qwen3.5-9b` | `qwen35_bpe` | `262,144` | Yes | $0.085 / $0.125 |
+| 170 | `qwen/qwen3.5-35b-a3b` | `qwen35_bpe` | `262,144` | Yes | $0.065 / $0.750 |
+| 171 | `qwen/qwen3.5-27b` | `qwen35_bpe` | `262,144` | Yes | $0.260 / $2.600 |
+| 172 | `qwen/qwen3.5-27b:tee` | `qwen35_bpe` | `262,144` | Yes | $0.180 / $1.500 |
+| 173 | `qwen/qwen3.5-122b-a10b` | `qwen35_bpe` | `262,144` | Yes | $0.260 / $2.080 |
+| 174 | `qwen/qwen3.5-flash-02-23` | `qwen35_bpe` | `1,000,000` | Yes | $0.065 / $0.260 |
+| 175 | `qwen/qwen3.5-plus-02-15` | `qwen35_bpe` | `1,000,000` | Yes | $0.260 / $1.560 |
+| 176 | `qwen/qwen3.5-397b-a17b` | `qwen35_bpe` | `262,144` | Yes | $0.600 / $3.600 |
 | 177 | `qwen/qwen3-coder-next` | `qwen_bpe` | `262,144` | No | $0.120 / $0.800 |
 | 178 | `qwen/qwen3-vl-8b-instruct` | `qwen_bpe` | `262,144` | Yes | $0.250 / $0.750 |
 | 179 | `qwen/qwen3-vl-30b-a3b-instruct` | `qwen_bpe` | `262,144` | Yes | $0.150 / $0.600 |
@@ -381,7 +381,7 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 | # | OpenRouter Model ID (`--model`) | Tokenizer Family | Context Window | Vision | Input / Output (per 1M) |
 | ---: | :--- | :--- | ---: | :---: | ---: |
 | 271 | `mistralai/pixtral-large-2502` | `mistral_tekken` | `128,000` | Yes | $2.000 / $6.000 |
-| 272 | `mistralai/mistral-large-4-0` | `mistral_tekken` | `1,048,576` | Yes | $0.700 / $2.100 |
+| 272 | `mistralai/mistral-large-4-0` | `mistral_large4_bpe` | `1,048,576` | Yes | $0.700 / $2.100 |
 | 273 | `mistralai/mistral-medium-3-5` | `mistral_tekken` | `262,144` | Yes | $1.500 / $7.500 |
 | 274 | `mistralai/mistral-medium-3-5:batch` | `mistral_tekken` | `262,144` | Yes | $0.750 / $3.750 |
 | 275 | `mistralai/mistral-small-2603` | `mistral_tekken` | `262,144` | Yes | $0.150 / $0.600 |
@@ -420,15 +420,15 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 
 | # | OpenRouter Model ID (`--model`) | Tokenizer Family | Context Window | Vision | Input / Output (per 1M) |
 | ---: | :--- | :--- | ---: | :---: | ---: |
-| 301 | `nvidia/nemotron-3.5-super-vl` | `llama3_bpe` | `1,048,576` | Yes | $0.150 / $0.470 |
-| 302 | `nvidia/nemotron-3.5-super-vl:free` | `llama3_bpe` | `1,000,000` | Yes | $0.000 / $0.000 |
-| 303 | `nvidia/nemotron-3.5-lightning` | `llama3_bpe` | `1,048,576` | No | $0.030 / $0.150 |
-| 304 | `nvidia/nemotron-3.5-lightning:free` | `llama3_bpe` | `1,000,000` | No | $0.000 / $0.000 |
-| 305 | `nvidia/nemotron-3-ultra-550b-a55b` | `llama3_bpe` | `262,144` | No | $0.500 / $2.200 |
-| 306 | `nvidia/nemotron-3-ultra-550b-a55b:free` | `llama3_bpe` | `1,000,000` | No | $0.000 / $0.000 |
-| 307 | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | `deep_seek_bpe` | `256,000` | Yes | $0.000 / $0.000 |
-| 308 | `nvidia/nemotron-3-super-120b-a12b` | `llama3_bpe` | `262,144` | No | $0.075 / $0.400 |
-| 309 | `nvidia/nemotron-3-nano-30b-a3b` | `llama3_bpe` | `262,144` | No | $0.060 / $0.240 |
+| 301 | `nvidia/nemotron-3.5-super-vl` | `mistral_tekken` | `1,048,576` | Yes | $0.150 / $0.470 |
+| 302 | `nvidia/nemotron-3.5-super-vl:free` | `mistral_tekken` | `1,000,000` | Yes | $0.000 / $0.000 |
+| 303 | `nvidia/nemotron-3.5-lightning` | `mistral_tekken` | `1,048,576` | No | $0.030 / $0.150 |
+| 304 | `nvidia/nemotron-3.5-lightning:free` | `mistral_tekken` | `1,000,000` | No | $0.000 / $0.000 |
+| 305 | `nvidia/nemotron-3-ultra-550b-a55b` | `mistral_tekken` | `262,144` | No | $0.500 / $2.200 |
+| 306 | `nvidia/nemotron-3-ultra-550b-a55b:free` | `mistral_tekken` | `1,000,000` | No | $0.000 / $0.000 |
+| 307 | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | `mistral_tekken` | `256,000` | Yes | $0.000 / $0.000 |
+| 308 | `nvidia/nemotron-3-super-120b-a12b` | `mistral_tekken` | `262,144` | No | $0.075 / $0.400 |
+| 309 | `nvidia/nemotron-3-nano-30b-a3b` | `mistral_tekken` | `262,144` | No | $0.060 / $0.240 |
 | 310 | `nvidia/switchyard` | `llama3_bpe` | `1,000,000` | No | $0.000 / $0.000 |
 
 ### `x-ai` (9)
@@ -529,7 +529,7 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 
 | # | OpenRouter Model ID (`--model`) | Tokenizer Family | Context Window | Vision | Input / Output (per 1M) |
 | ---: | :--- | :--- | ---: | :---: | ---: |
-| 365 | `cohere/command-a-plus` | `cohere_bpe` | `192,000` | Yes | $0.300 / $1.500 |
+| 365 | `cohere/command-a-plus` | `cohere_plus_bpe` | `192,000` | Yes | $0.300 / $1.500 |
 | 366 | `cohere/command-a` | `cohere_bpe` | `256,000` | No | $2.500 / $10.000 |
 | 367 | `cohere/command-r7b-12-2024` | `cohere_bpe` | `128,000` | No | $0.037 / $0.150 |
 | 368 | `cohere/command-r-08-2024` | `cohere_bpe` | `128,000` | No | $0.150 / $0.600 |
@@ -559,10 +559,10 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 
 | # | OpenRouter Model ID (`--model`) | Tokenizer Family | Context Window | Vision | Input / Output (per 1M) |
 | ---: | :--- | :--- | ---: | :---: | ---: |
-| 380 | `tencent/hy4-flash` | `hunyuan_bpe` | `1,048,576` | Yes | $0.070 / $0.281 |
-| 381 | `tencent/hy4` | `hunyuan_bpe` | `1,048,576` | Yes | $0.417 / $1.250 |
-| 382 | `tencent/hy-mt2-1.8b` | `hunyuan_bpe` | `8,192` | No | $0.044 / $0.177 |
-| 383 | `tencent/hy-mt2-30b-a3b` | `hunyuan_bpe` | `8,192` | No | $0.074 / $0.295 |
+| 380 | `tencent/hy4-flash` | `hy4_bpe` | `1,048,576` | Yes | $0.070 / $0.281 |
+| 381 | `tencent/hy4` | `hy4_bpe` | `1,048,576` | Yes | $0.417 / $1.250 |
+| 382 | `tencent/hy-mt2-1.8b` | `hy_mt2_bpe` | `8,192` | No | $0.044 / $0.177 |
+| 383 | `tencent/hy-mt2-30b-a3b` | `hy_mt2_bpe` | `8,192` | No | $0.074 / $0.295 |
 | 384 | `tencent/hy-mt2-7b` | `hunyuan_bpe` | `8,192` | No | $0.074 / $0.295 |
 
 ### `~google` (5)
@@ -660,9 +660,9 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 
 | # | OpenRouter Model ID (`--model`) | Tokenizer Family | Context Window | Vision | Input / Output (per 1M) |
 | ---: | :--- | :--- | ---: | :---: | ---: |
-| 426 | `liquid/lfm-3-1.7b` | `lfm_bpe` | `262,144` | No | $0.080 / $0.200 |
-| 427 | `liquid/lfm-3-1.7b:free` | `lfm_bpe` | `262,144` | No | $0.000 / $0.000 |
-| 428 | `liquid/lfm-2.5-24b-a2b` | `lfm_bpe` | `128,000` | No | $0.050 / $0.700 |
+| 426 | `liquid/lfm-3-1.7b` | `lfm3_bpe` | `262,144` | No | $0.080 / $0.200 |
+| 427 | `liquid/lfm-3-1.7b:free` | `lfm3_bpe` | `262,144` | No | $0.000 / $0.000 |
+| 428 | `liquid/lfm-2.5-24b-a2b` | `lfm3_bpe` | `128,000` | No | $0.050 / $0.700 |
 
 ### `thedrummer` (3)
 
@@ -684,8 +684,8 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 
 | # | OpenRouter Model ID (`--model`) | Tokenizer Family | Context Window | Vision | Input / Output (per 1M) |
 | ---: | :--- | :--- | ---: | :---: | ---: |
-| 435 | `baidu/ernie-5.5-flash-preview` | `ernie_sentence_piece` | `1,024,000` | No | $0.280 / $1.130 |
-| 436 | `baidu/ernie-light-dt-1.0-intl` | `ernie_sentence_piece` | `1,024,000` | No | $1.130 / $3.940 |
+| 435 | `baidu/ernie-5.5-flash-preview` | `ernie55_bpe` | `1,024,000` | No | $0.280 / $1.130 |
+| 436 | `baidu/ernie-light-dt-1.0-intl` | `ernie55_bpe` | `1,024,000` | No | $1.130 / $3.940 |
 
 ### `inference-net` (2)
 
@@ -770,7 +770,7 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 
 | # | OpenRouter Model ID (`--model`) | Tokenizer Family | Context Window | Vision | Input / Output (per 1M) |
 | ---: | :--- | :--- | ---: | :---: | ---: |
-| 456 | `ibm-granite/granite-4.2-8b` | `granite_bpe` | `131,072` | No | $0.060 / $0.150 |
+| 456 | `ibm-granite/granite-4.2-8b` | `granite4_bpe` | `131,072` | No | $0.060 / $0.150 |
 
 ### `juice` (1)
 
@@ -812,7 +812,7 @@ Every active model on OpenRouter (`473 / 473` across 65 providers), including `:
 
 | # | OpenRouter Model ID (`--model`) | Tokenizer Family | Context Window | Vision | Input / Output (per 1M) |
 | ---: | :--- | :--- | ---: | :---: | ---: |
-| 463 | `radixark/daisyrose-27b` | `qwen_bpe` | `262,144` | Yes | $0.150 / $1.875 |
+| 463 | `radixark/daisyrose-27b` | `qwen35_bpe` | `262,144` | Yes | $0.150 / $1.875 |
 
 ### `recursive` (1)
 

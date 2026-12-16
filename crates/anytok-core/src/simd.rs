@@ -433,6 +433,12 @@ pub enum PretokMode {
     XlmrUnigram = 13,
     /// `LG EXAONE 3.5` (`NFKC` fullwidth folding + `Gpt2SingleDigit`)
     Gpt2SingleDigitNfkc = 14,
+    /// `InternLM-2 / Bespoke` SentencePiece BPE (`Replace(" ", "▁")` with `pre_tokenizer: null`)
+    SentencePieceNoDigitSplit = 15,
+    /// Standard `XLM-RoBERTa` (`Multilingual-E5-Large / Jina / Arctic-v2`): `WhitespaceSplit` + `Metaspace` (no trailing `'▁'` at EOF)
+    XlmrWhitespaceUnigram = 16,
+    /// `ModernBERT` & `Granite-Embedding-R2`: `2..=24` space indentation `AddedTokens` + `Gpt2ByteLevel`
+    ModernBertByteLevel = 17,
 }
 
 impl PretokMode {
@@ -453,6 +459,9 @@ impl PretokMode {
             12 => Self::BertWordPiece,
             13 => Self::XlmrUnigram,
             14 => Self::Gpt2SingleDigitNfkc,
+            15 => Self::SentencePieceNoDigitSplit,
+            16 => Self::XlmrWhitespaceUnigram,
+            17 => Self::ModernBertByteLevel,
             _ => Self::OpenAiO200k,
         }
     }
@@ -464,7 +473,9 @@ impl PretokMode {
             | Self::Cl100kLlama3
             | Self::DeepSeekV3
             | Self::Kimi => 3,
-            Self::Gpt2ByteLevel => usize::MAX,
+            Self::Gpt2ByteLevel
+            | Self::ModernBertByteLevel
+            | Self::SentencePieceNoDigitSplit => usize::MAX,
             Self::Qwen
             | Self::MistralTekken
             | Self::SentencePiece
@@ -473,7 +484,8 @@ impl PretokMode {
             | Self::Gpt2SingleDigitNfkc
             | Self::Falcon3
             | Self::BertWordPiece
-            | Self::XlmrUnigram => 1,
+            | Self::XlmrUnigram
+            | Self::XlmrWhitespaceUnigram => 1,
         }
     }
 
@@ -495,6 +507,7 @@ impl PretokMode {
                 | Self::Qwen
                 | Self::Kimi
                 | Self::Gpt2ByteLevel
+                | Self::ModernBertByteLevel
                 | Self::Gpt2SingleDigit
                 | Self::Falcon3
         )
@@ -519,17 +532,31 @@ where
         return;
     }
 
-    if mode == PretokMode::XlmrUnigram {
-        pretokenize_xlmr_unigram(bytes, &mut on_piece);
+    if matches!(mode, PretokMode::XlmrUnigram | PretokMode::XlmrWhitespaceUnigram) {
+        pretokenize_xlmr_unigram(bytes, mode == PretokMode::XlmrUnigram, &mut on_piece);
         return;
     }
 
-    if matches!(mode, PretokMode::SentencePiece | PretokMode::SentencePiecePrepend) {
+    if mode == PretokMode::SentencePieceNoDigitSplit {
+        pretokenize_internlm2_raw(bytes, &mut on_piece);
+        return;
+    }
+
+    if matches!(
+        mode,
+        PretokMode::SentencePiece | PretokMode::SentencePiecePrepend
+    ) {
         pretokenize_sentencepiece_zero_copy(
             bytes,
             mode == PretokMode::SentencePiecePrepend,
+            true,
             &mut on_piece,
         );
+        return;
+    }
+
+    if mode == PretokMode::ModernBertByteLevel {
+        pretokenize_modernbert_bytelevel(bytes, &mut on_piece);
         return;
     }
 
@@ -669,7 +696,7 @@ fn fold_latin_accent_lowercase(cp: u32) -> Option<&'static [u8]> {
 /// Zero-alloc XLM-RoBERTa / SentencePiece Unigram Normalizer + Metaspace Pre-Tokenizer:
 /// Normalizes `[ \t\r\n\u3000]+` -> single `' '` (`▁`), folds fullwidth ASCII `\uFF01..=\uFF5E`,
 /// prepends `' '` (`add_prefix_space = true`), and emits each `' ' + word` on a 192-byte stack buffer!
-fn pretokenize_xlmr_unigram<F>(bytes: &[u8], on_piece: &mut F)
+fn pretokenize_xlmr_unigram<F>(bytes: &[u8], emit_trailing_ws: bool, on_piece: &mut F)
 where
     F: FnMut(&[u8]),
 {
@@ -702,9 +729,9 @@ where
             }
         }
 
-        // Trailing whitespace at EOF becomes a standalone `' '` (`▁`, id=6)!
+        // Trailing whitespace at EOF becomes a standalone `' '` (`▁`, id=6) ONLY when `WhitespaceSplit` is absent (`bge-m3`)!
         if i >= len {
-            if saw_ws {
+            if saw_ws && emit_trailing_ws {
                 on_piece(b" ");
             }
             break;
@@ -795,11 +822,85 @@ where
     pretokenize_gpt2_family(&norm, PretokMode::Gpt2SingleDigit, on_piece);
 }
 
+/// Zero-copy lossless pre-tokenizer for `InternLM-2 / Bespoke-MiniCheck` (`pre_tokenizer: null`, `Replace(" ", "▁")`).
+/// Because `0` non-whitespace tokens in `InternLM-2`'s 92,544 vocabulary ever merge `<non-ws> + '▁'`,
+/// splitting immediately before `' '` after a non-whitespace byte preserves 100% of cross-newline
+/// (`" {\n"`, `";\n"`, `"}\n"`, `"\n    \n"`) and indentation (`"    "`) BPE merges at zero-copy speed!
+#[inline]
+fn pretokenize_internlm2_raw<F>(bytes: &[u8], on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    let len = bytes.len();
+    if len == 0 {
+        return;
+    }
+    let mut start = 0usize;
+    let mut i = 1usize;
+    while i < len {
+        let split_before_space = bytes[i] == b' '
+            && !matches!(bytes[i - 1], b' ' | b'\n' | b'\t' | b'\r');
+        let hit_cap = (i - start) >= 180 && (bytes[i] & 0xC0) != 0x80;
+        if split_before_space || hit_cap {
+            on_piece(&bytes[start..i]);
+            start = i;
+        }
+        i += 1;
+    }
+    if start < len {
+        on_piece(&bytes[start..len]);
+    }
+}
+
+/// Zero-alloc `ModernBERT / Granite-Embedding-R2` pre-tokenizer:
+/// Matches greedy non-special `AddedToken` space runs of length `2..=24` (`id 50254..=50276`)
+/// prior to delegating surrounding text segments to `Gpt2ByteLevel`!
+#[inline]
+fn pretokenize_modernbert_bytelevel<F>(bytes: &[u8], on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    let len = bytes.len();
+    let mut seg_start = 0usize;
+    let mut i = 0usize;
+    while i + 1 < len {
+        if bytes[i] == b' ' && bytes[i + 1] == b' ' {
+            if i > seg_start {
+                pretokenize_gpt2_family(&bytes[seg_start..i], PretokMode::Gpt2ByteLevel, on_piece);
+            }
+            let mut sp_end = i + 2;
+            while sp_end < len && bytes[sp_end] == b' ' {
+                sp_end += 1;
+            }
+            let mut rem = sp_end - i;
+            while rem >= 24 {
+                on_piece(b" ");
+                rem -= 24;
+            }
+            if rem >= 2 {
+                on_piece(b" ");
+                rem = 0;
+            }
+            seg_start = sp_end - rem;
+            i = seg_start;
+        } else {
+            i += 1;
+        }
+    }
+    if seg_start < len {
+        pretokenize_gpt2_family(&bytes[seg_start..len], PretokMode::Gpt2ByteLevel, on_piece);
+    }
+}
+
 /// Zero-Copy SentencePiece Pre-Tokenizer supporting BOTH `Replace(" ", "▁")` (Gemma, Gemini, Yi, ERNIE)
 /// AND `Prepend("▁") + Replace(" ", "▁")` (Grok, Solar) with zero heap allocations!
 #[inline]
-fn pretokenize_sentencepiece_zero_copy<F>(bytes: &[u8], prepend_space: bool, on_piece: &mut F)
-where
+fn pretokenize_sentencepiece_zero_copy<F>(
+    bytes: &[u8],
+    prepend_space: bool,
+    split_digits: bool,
+    on_piece: &mut F,
+) where
     F: FnMut(&[u8]),
 {
     let len = bytes.len();
@@ -811,7 +912,7 @@ where
     // Handle `Prepend("▁")` at byte index 0 using a tiny stack buffer (`0 mallocs`!)
     if prepend_space {
         let b0 = bytes[0];
-        if b0 == b'\n' || b0 == b'\t' || b0.is_ascii_digit() {
+        if b0 == b'\n' || b0 == b'\t' || (split_digits && b0.is_ascii_digit()) {
             // Virtual `'▁'` cannot merge with `\n`, `\t`, or an ASCII digit — emit standalone `" "`!
             on_piece(b" ");
         } else if b0 == b' ' {
@@ -823,7 +924,7 @@ where
             let total_spaces = sp_end + 1;
             let leaves_one = sp_end < len
                 && !matches!(bytes[sp_end], b' ' | b'\n' | b'\t')
-                && !bytes[sp_end].is_ascii_digit();
+                && !(split_digits && bytes[sp_end].is_ascii_digit());
             let emit_spaces = if leaves_one {
                 total_spaces - 1
             } else {
@@ -841,7 +942,7 @@ where
             let mut end = 1usize;
             while end < len
                 && !matches!(bytes[end], b' ' | b'\n' | b'\t')
-                && !bytes[end].is_ascii_digit()
+                && !(split_digits && bytes[end].is_ascii_digit())
                 && end < 190
             {
                 end += 1;
@@ -880,7 +981,7 @@ where
         }
 
         // 3. Isolated ASCII digits (`split_digits = true`: every '0'..'9' is 1 token!)
-        if b.is_ascii_digit() {
+        if split_digits && b.is_ascii_digit() {
             on_piece(&bytes[i..i + 1]);
             i += 1;
             continue;
@@ -898,7 +999,7 @@ where
             if (i - start) > 1
                 && i < len
                 && !matches!(bytes[i], b' ' | b'\n' | b'\t')
-                && !bytes[i].is_ascii_digit()
+                && !(split_digits && bytes[i].is_ascii_digit())
             {
                 // Emit `N - 1` spaces; next iteration starts at the single space before the word!
                 i -= 1;
@@ -908,12 +1009,12 @@ where
             if (i - start) == 1
                 && i < len
                 && !matches!(bytes[i], b' ' | b'\n' | b'\t')
-                && !bytes[i].is_ascii_digit()
+                && !(split_digits && bytes[i].is_ascii_digit())
             {
                 // Attach single leading `' '` (`▁`) to the following non-space/non-digit span!
                 while i < len
                     && !matches!(bytes[i], b' ' | b'\n' | b'\t')
-                    && !bytes[i].is_ascii_digit()
+                    && !(split_digits && bytes[i].is_ascii_digit())
                 {
                     i += 1;
                 }
@@ -927,7 +1028,7 @@ where
         i += 1;
         while i < len
             && !matches!(bytes[i], b' ' | b'\n' | b'\t')
-            && !bytes[i].is_ascii_digit()
+            && !(split_digits && bytes[i].is_ascii_digit())
         {
             i += 1;
         }

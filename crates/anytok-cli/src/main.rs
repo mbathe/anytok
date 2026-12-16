@@ -1195,7 +1195,7 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
 
     if !online {
         println!(
-            "\n{BOLD}{CYAN}ANYTOK OFFLINE MMAP CACHE WARMUP (0 network calls — unpacking 38 embedded vocabs){RESET}\n  Target: {}",
+            "\n{BOLD}{CYAN}ANYTOK OFFLINE MMAP CACHE WARMUP (0 network calls — unpacking 49 embedded vocabs){RESET}\n  Target: {}",
             dir.display()
         );
         println!(
@@ -1204,7 +1204,7 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
         let t0 = Instant::now();
         preload_all_exact_tables();
         println!(
-            "  {GREEN}[ok]{RESET} All 38 embedded official vocabularies (4.89M BPE/SP/WordPiece/Unigram rules) mapped in {:.1} ms\n",
+            "  {GREEN}[ok]{RESET} All 49 embedded official vocabularies (6.57M BPE/SP/WordPiece/Unigram rules) mapped in {:.1} ms\n",
             t0.elapsed().as_secs_f64() * 1000.0
         );
         return Ok(());

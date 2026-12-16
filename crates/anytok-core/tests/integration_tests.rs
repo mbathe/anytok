@@ -268,7 +268,7 @@ fn test_universal_cloud_ollama_gguf_resolver_and_wordpiece_unigram() {
     );
     assert_eq!(
         reg.resolve("unsloth/Qwen4-35B-A3B-GGUF").unwrap().tokenizer,
-        TokenizerFamily::QwenBpe
+        TokenizerFamily::Qwen35Bpe
     );
     assert_eq!(
         reg.resolve("AtomicChat/Inkling-2-Mini-Uncensored-GGUF")
@@ -281,4 +281,14 @@ fn test_universal_cloud_ollama_gguf_resolver_and_wordpiece_unigram() {
     let sample = "Hello world! How are you doing today in 2026?";
     assert_eq!(count_text_tokens(sample, TokenizerFamily::BertWordPiece), 12);
     assert_eq!(count_text_tokens(sample, TokenizerFamily::XlmrUnigram), 12);
+
+    // 4. 2026 Exact Pre-Tokenizer Edge Cases (`ModernBERT`, `InternLM-2`, `XLM-R WhitespaceSplit`, `Ling-3.2`, `Hunyuan`)
+    let code = "pub fn parseHTML(maxTokens: usize) -> usize {\n    let count = input.lines().count() * 2026;\n    count\n}\n";
+    let fr = "Bonjour ! Vérification complète de la précision exacte du tokenizer sur tous les modèles.";
+    assert_eq!(count_text_tokens(code, TokenizerFamily::ModernBertBpe), 37);
+    assert_eq!(count_text_tokens(code, TokenizerFamily::InternLm2SentencePiece), 30);
+    assert_eq!(count_text_tokens(code, TokenizerFamily::XlmrUnigram), 36);
+    assert_eq!(count_text_tokens(code, TokenizerFamily::XlmrWhitespaceUnigram), 35);
+    assert_eq!(count_text_tokens(fr, TokenizerFamily::LingBpe), 19);
+    assert_eq!(count_text_tokens(fr, TokenizerFamily::HunyuanBpe), 21);
 }

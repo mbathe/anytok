@@ -1,6 +1,6 @@
-# Ollama (278 / 278), Global RAG Embeddings, and Multi-Cloud Catalog (`anytok v0.4.0`)
+# Ollama (278 / 278), Global RAG Embeddings, and Multi-Cloud Catalog (`anytok v0.4.1`)
 
-Every model in the official Ollama Library (`278 / 278` families, including size-routed distillations such as `deepseek-r1:14b` -> `qwen_bpe` vs `deepseek-r1:70b` -> `llama3_bpe` vs `deepseek-r1:671b` -> `deep_seek_bpe`), major RAG Embedding architectures (`WordPiece` BERT 30.5k and `Unigram` Viterbi XLM-RoBERTa 250k), AWS Bedrock (`221 / 221`), Google Vertex AI (`53 / 53`), Azure AI Foundry (`104 / 104`), Together AI (`21 / 21`), DeepInfra (`80 / 80`), Fireworks AI (`67 / 67`), Cloudflare Workers AI (`19 / 19`), and Hugging Face GGUF repositories resolves natively out of the box with zero runtime downloads.
+Every model in the official Ollama Library (`278 / 278` families, including size-routed distillations such as `deepseek-r1:14b` -> `qwen_bpe` vs `deepseek-r1:70b` -> `llama3_bpe` vs `deepseek-r1:671b` -> `deep_seek_bpe`), major RAG Embedding architectures (`WordPiece` BERT 30.5k, `ModernBERT` 50.3k, and `Unigram` Viterbi XLM-RoBERTa 250k), AWS Bedrock (`221 / 221`), Google Vertex AI (`53 / 53`), Azure AI Foundry (`104 / 104`), Together AI (`21 / 21`), DeepInfra (`80 / 80`), Fireworks AI (`67 / 67`), Cloudflare Workers AI (`19 / 19`), and Hugging Face GGUF repositories resolves natively out of the box with zero runtime downloads.
 
 ## Multi-Cloud & Local Runner ID Normalization Examples
 
@@ -14,8 +14,8 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | **Fireworks AI Router** | `accounts/fireworks/routers/glm-5p3-us` | `glm_bpe` (155k) |
 | **Cloudflare Workers AI** | `@cf/zai-org/glm-5.3` | `glm_bpe` (155k) |
 | **Google Vertex AI** | `claude-haiku-5-5@default` | `claude_bpe` |
-| **Hugging Face GGUF** | `unsloth/Qwen4-35B-A3B-GGUF` | `qwen_bpe` (152k) |
-| **RAG Multilingual Unigram** | `BAAI/bge-m3` / `intfloat/multilingual-e5-large` | `xlmr_unigram` (250k Viterbi) |
+| **Hugging Face GGUF** | `unsloth/Qwen4-35B-A3B-GGUF` | `qwen35_bpe` (248k) |
+| **RAG Multilingual Unigram** | `BAAI/bge-m3` / `intfloat/multilingual-e5-large` | `xlmr_unigram` / `xlmr_whitespace_unigram` (250k Viterbi) |
 | **RAG English WordPiece** | `BAAI/bge-large-en-v1.5` / `nomic-embed-text` | `bert_word_piece` (30.5k) |
 
 ## Complete Ollama Official Library & Global RAG Entries
@@ -37,7 +37,7 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 13 | `ollama/aya-expanse` | `aya-expanse` | `cohere_bpe` | `131,072` |
 | 14 | `ollama/bakllava` | `bakllava` | `mistral_sentence_piece` | `32,768` |
 | 15 | `ollama/beam` | `beam` | `qwen_bpe` | `131,072` |
-| 16 | `ollama/bespoke-minicheck` | `bespoke-minicheck` | `llama3_bpe` | `131,072` |
+| 16 | `ollama/bespoke-minicheck` | `bespoke-minicheck` | `intern_lm2_sentence_piece` | `32,768` |
 | 17 | `ollama/bge-large` | `bge-large` | `bert_word_piece` | `8,192` |
 | 18 | `ollama/bge-m3` | `bge-m3` | `xlmr_unigram` | `8,192` |
 | 19 | `ollama/bonsai-2` | `bonsai-2` | `qwen_bpe` | `131,072` |
@@ -101,7 +101,7 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 77 | `ollama/gemma2` | `gemma2` | `gemini_sentence_piece` | `131,072` |
 | 78 | `ollama/gemma3` | `gemma3` | `gemini_sentence_piece` | `131,072` |
 | 79 | `ollama/gemma3n` | `gemma3n` | `gemini_sentence_piece` | `131,072` |
-| 80 | `ollama/gemma4` | `gemma4` | `gemini_sentence_piece` | `131,072` |
+| 80 | `ollama/gemma4` | `gemma4` | `gemma4_sentence_piece` | `262,144` |
 | 81 | `ollama/glm-4.7-flash` | `glm-4.7-flash` | `glm_bpe` | `262,144` |
 | 82 | `ollama/glm-5.2` | `glm-5.2` | `glm_bpe` | `262,144` |
 | 83 | `ollama/glm-5.3` | `glm-5.3` | `glm_bpe` | `262,144` |
@@ -113,7 +113,7 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 89 | `ollama/gpt-oss` | `gpt-oss` | `o200k_base` | `131,072` |
 | 90 | `ollama/gpt-oss-safeguard` | `gpt-oss-safeguard` | `o200k_base` | `131,072` |
 | 91 | `ollama/granite-code` | `granite-code` | `granite_bpe` | `131,072` |
-| 92 | `ollama/granite-embedding` | `granite-embedding` | `bert_word_piece` | `8,192` |
+| 92 | `ollama/granite-embedding` | `granite-embedding` | `modern_bert_bpe` | `8,192` |
 | 93 | `ollama/granite3-dense` | `granite3-dense` | `granite_bpe` | `131,072` |
 | 94 | `ollama/granite3-guardian` | `granite3-guardian` | `granite_bpe` | `131,072` |
 | 95 | `ollama/granite3-moe` | `granite3-moe` | `granite_bpe` | `131,072` |
@@ -125,12 +125,12 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 101 | `ollama/granite4` | `granite4` | `granite_bpe` | `131,072` |
 | 102 | `ollama/granite4.1` | `granite4.1` | `granite_bpe` | `131,072` |
 | 103 | `ollama/granite4.1-guardian` | `granite4.1-guardian` | `granite_bpe` | `131,072` |
-| 104 | `ollama/granite4.2` | `granite4.2` | `granite_bpe` | `131,072` |
+| 104 | `ollama/granite4.2` | `granite4.2` | `granite4_bpe` | `131,072` |
 | 105 | `ollama/hermes3` | `hermes3` | `llama3_bpe` | `131,072` |
-| 106 | `ollama/hy4` | `hy4` | `hunyuan_bpe` | `262,144` |
+| 106 | `ollama/hy4` | `hy4` | `hy4_bpe` | `262,144` |
 | 107 | `ollama/inkling-2-mini` | `inkling-2-mini` | `inkling2_bpe` | `262,144` |
 | 108 | `ollama/inkling-2-small` | `inkling-2-small` | `inkling2_bpe` | `262,144` |
-| 109 | `ollama/internlm2` | `internlm2` | `yi_sentence_piece` | `65,536` |
+| 109 | `ollama/internlm2` | `internlm2` | `intern_lm2_sentence_piece` | `32,768` |
 | 110 | `ollama/kev` | `kev` | `llama3_bpe` | `131,072` |
 | 111 | `ollama/kimi-k2.6` | `kimi-k2.6` | `kimi_tiktoken` | `262,144` |
 | 112 | `ollama/kimi-k2.7-code` |  | `kimi_tiktoken` | `262,144` |
@@ -141,12 +141,12 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 117 | `ollama/laguna-xs.2` | `laguna-xs.2` | `llama3_bpe` | `131,072` |
 | 118 | `ollama/laya` | `laya` | `cohere_bpe` | `131,072` |
 | 119 | `ollama/lfm2` | `lfm2` | `lfm_bpe` | `131,072` |
-| 120 | `ollama/lfm2.5` | `lfm2.5` | `lfm_bpe` | `131,072` |
-| 121 | `ollama/lfm2.5-thinking` | `lfm2.5-thinking` | `lfm_bpe` | `131,072` |
-| 122 | `ollama/lfm3` | `lfm3` | `lfm_bpe` | `131,072` |
-| 123 | `ollama/lfm3-audio` | `lfm3-audio` | `lfm_bpe` | `131,072` |
-| 124 | `ollama/lfm3-omni` | `lfm3-omni` | `lfm_bpe` | `131,072` |
-| 125 | `ollama/lfm3-vl` | `lfm3-vl` | `lfm_bpe` | `131,072` |
+| 120 | `ollama/lfm2.5` | `lfm2.5` | `lfm3_bpe` | `131,072` |
+| 121 | `ollama/lfm2.5-thinking` | `lfm2.5-thinking` | `lfm3_bpe` | `131,072` |
+| 122 | `ollama/lfm3` | `lfm3` | `lfm3_bpe` | `131,072` |
+| 123 | `ollama/lfm3-audio` | `lfm3-audio` | `lfm3_bpe` | `131,072` |
+| 124 | `ollama/lfm3-omni` | `lfm3-omni` | `lfm3_bpe` | `131,072` |
+| 125 | `ollama/lfm3-vl` | `lfm3-vl` | `lfm3_bpe` | `131,072` |
 | 126 | `ollama/llama-guard3` | `llama-guard3` | `llama3_bpe` | `131,072` |
 | 127 | `ollama/llama-pro` | `llama-pro` | `llama2_sentence_piece` | `16,384` |
 | 128 | `ollama/llama2` |  | `llama2_sentence_piece` | `16,384` |
@@ -185,7 +185,7 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 161 | `ollama/ministral-3` | `ministral-3` | `mistral_tekken` | `262,144` |
 | 162 | `ollama/mistral` | `mistral` | `mistral_sentence_piece` | `32,768` |
 | 163 | `ollama/mistral-large` |  | `mistral_tekken` | `262,144` |
-| 164 | `ollama/mistral-large-4` | `mistral-large-4` | `mistral_tekken` | `262,144` |
+| 164 | `ollama/mistral-large-4` | `mistral-large-4` | `mistral_large4_bpe` | `1,048,576` |
 | 165 | `ollama/mistral-medium-3.5` | `mistral-medium-3.5` | `mistral_tekken` | `262,144` |
 | 166 | `ollama/mistral-nemo` | `mistral-nemo` | `mistral_tekken` | `262,144` |
 | 167 | `ollama/mistral-openorca` | `mistral-openorca` | `mistral_sentence_piece` | `32,768` |
@@ -200,21 +200,21 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 176 | `ollama/muse-spark-open` | `muse-spark-open` | `llama4_bpe` | `524,288` |
 | 177 | `ollama/mxbai-embed-large` | `mxbai-embed-large` | `bert_word_piece` | `8,192` |
 | 178 | `ollama/nemotron` | `nemotron` | `llama3_bpe` | `131,072` |
-| 179 | `ollama/nemotron-3-nano` | `nemotron-3-nano` | `llama3_bpe` | `131,072` |
-| 180 | `ollama/nemotron-3-super` | `nemotron-3-super` | `llama3_bpe` | `131,072` |
-| 181 | `ollama/nemotron-3-ultra` | `nemotron-3-ultra` | `llama3_bpe` | `131,072` |
-| 182 | `ollama/nemotron-3.5-bolt` | `nemotron-3.5-bolt` | `llama3_bpe` | `131,072` |
-| 183 | `ollama/nemotron-3.5-lightning` | `nemotron-3.5-lightning` | `llama3_bpe` | `131,072` |
-| 184 | `ollama/nemotron-3.5-super` | `nemotron-3.5-super` | `llama3_bpe` | `131,072` |
+| 179 | `ollama/nemotron-3-nano` | `nemotron-3-nano` | `mistral_tekken` | `262,144` |
+| 180 | `ollama/nemotron-3-super` | `nemotron-3-super` | `mistral_tekken` | `262,144` |
+| 181 | `ollama/nemotron-3-ultra` | `nemotron-3-ultra` | `mistral_tekken` | `262,144` |
+| 182 | `ollama/nemotron-3.5-bolt` | `nemotron-3.5-bolt` | `mistral_tekken` | `262,144` |
+| 183 | `ollama/nemotron-3.5-lightning` | `nemotron-3.5-lightning` | `mistral_tekken` | `262,144` |
+| 184 | `ollama/nemotron-3.5-super` | `nemotron-3.5-super` | `mistral_tekken` | `262,144` |
 | 185 | `ollama/nemotron-cascade-2` | `nemotron-cascade-2` | `llama3_bpe` | `131,072` |
 | 186 | `ollama/nemotron-mini` | `nemotron-mini` | `llama3_bpe` | `131,072` |
-| 187 | `ollama/nemotron3` | `nemotron3` | `llama3_bpe` | `131,072` |
+| 187 | `ollama/nemotron3` | `nemotron3` | `mistral_tekken` | `262,144` |
 | 188 | `ollama/neural-chat` | `neural-chat` | `mistral_sentence_piece` | `32,768` |
 | 189 | `ollama/nexusraven` | `nexusraven` | `llama2_sentence_piece` | `16,384` |
 | 190 | `ollama/nimble` | `nimble` | `llama3_bpe` | `131,072` |
 | 191 | `ollama/nimble-v3` | `nimble-v3` | `llama3_bpe` | `131,072` |
 | 192 | `ollama/nomic-embed-text` | `nomic-embed-text` | `bert_word_piece` | `8,192` |
-| 193 | `ollama/nomic-embed-text-v2-moe` | `nomic-embed-text-v2-moe` | `xlmr_unigram` | `8,192` |
+| 193 | `ollama/nomic-embed-text-v2-moe` | `nomic-embed-text-v2-moe` | `xlmr_whitespace_unigram` | `8,192` |
 | 194 | `ollama/north-mini-code-1.0` | `north-mini-code-1.0` | `cohere_bpe` | `131,072` |
 | 195 | `ollama/notus` | `notus` | `mistral_sentence_piece` | `32,768` |
 | 196 | `ollama/notux` | `notux` | `mistral_sentence_piece` | `32,768` |
@@ -234,7 +234,7 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 210 | `ollama/orca2` | `orca2` | `llama2_sentence_piece` | `16,384` |
 | 211 | `ollama/ornith` | `ornith` | `qwen_bpe` | `131,072` |
 | 212 | `ollama/ornith-1.5` | `ornith-1.5` | `qwen_bpe` | `131,072` |
-| 213 | `ollama/paraphrase-multilingual` | `paraphrase-multilingual` | `xlmr_unigram` | `8,192` |
+| 213 | `ollama/paraphrase-multilingual` | `paraphrase-multilingual` | `xlmr_whitespace_unigram` | `8,192` |
 | 214 | `ollama/phi` | `phi` | `gpt2_r50k` | `4,096` |
 | 215 | `ollama/phi3` | `phi3` | `llama2_sentence_piece` | `16,384` |
 | 216 | `ollama/phi3.5` | `phi3.5` | `llama2_sentence_piece` | `16,384` |
@@ -258,11 +258,11 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 234 | `ollama/qwen3-embedding` | `qwen3-embedding` | `qwen_bpe` | `32,768` |
 | 235 | `ollama/qwen3-next` | `qwen3-next` | `qwen_bpe` | `131,072` |
 | 236 | `ollama/qwen3-vl` | `qwen3-vl` | `qwen_bpe` | `131,072` |
-| 237 | `ollama/qwen3.5` | `qwen3.5` | `qwen_bpe` | `131,072` |
-| 238 | `ollama/qwen3.6` | `qwen3.6` | `qwen_bpe` | `131,072` |
-| 239 | `ollama/qwen3.8` | `qwen3.8` | `qwen_bpe` | `131,072` |
-| 240 | `ollama/qwen3.8-flash-next` | `qwen3.8-flash-next` | `qwen_bpe` | `131,072` |
-| 241 | `ollama/qwen4` | `qwen4` | `qwen_bpe` | `131,072` |
+| 237 | `ollama/qwen3.5` | `qwen3.5` | `qwen35_bpe` | `262,144` |
+| 238 | `ollama/qwen3.6` | `qwen3.6` | `qwen35_bpe` | `262,144` |
+| 239 | `ollama/qwen3.8` | `qwen3.8` | `qwen35_bpe` | `262,144` |
+| 240 | `ollama/qwen3.8-flash-next` | `qwen3.8-flash-next` | `qwen35_bpe` | `262,144` |
+| 241 | `ollama/qwen4` | `qwen4` | `qwen35_bpe` | `262,144` |
 | 242 | `ollama/qwq` | `qwq` | `qwen_bpe` | `131,072` |
 | 243 | `ollama/r1-1776` | `r1-1776` | `deep_seek_bpe` | `163,840` |
 | 244 | `ollama/reader-lm` | `reader-lm` | `qwen_bpe` | `131,072` |
@@ -276,7 +276,7 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 252 | `ollama/smollm` | `smollm` | `smol_lm_bpe` | `32,768` |
 | 253 | `ollama/smollm2` |  | `smol_lm_bpe` | `32,768` |
 | 254 | `ollama/snowflake-arctic-embed` | `snowflake-arctic-embed` | `bert_word_piece` | `8,192` |
-| 255 | `ollama/snowflake-arctic-embed2` | `snowflake-arctic-embed2` | `xlmr_unigram` | `8,192` |
+| 255 | `ollama/snowflake-arctic-embed2` | `snowflake-arctic-embed2` | `xlmr_whitespace_unigram` | `8,192` |
 | 256 | `ollama/solar` | `solar` | `solar_sentence_piece` | `131,072` |
 | 257 | `ollama/solar-pro` | `solar-pro` | `solar_sentence_piece` | `131,072` |
 | 258 | `ollama/sqlcoder` | `sqlcoder` | `llama2_sentence_piece` | `16,384` |
@@ -317,16 +317,18 @@ Every model in the official Ollama Library (`278 / 278` families, including size
 | 293 | `cohere/c4ai-aya-expanse-32b` | `c4ai-aya-expanse-32b`, `c4ai-aya-expanse-8b`, `c4ai-aya-vision-32b`, `c4ai-aya-vision-8b`, ... | `cohere_bpe` | `128,000` |
 | 294 | `mistralai/mistral-embed` | `mistral-embed`, `codestral-embed` | `mistral_tekken` | `8,192` |
 | 295 | `mistralai/mistral-medium-2604` | `mistral-medium-2604`, `mistral-medium-3`, `mistral-small-2503`, `codestral-2`, ... | `mistral_tekken` | `262,144` |
-| 296 | `baai/bge-m3` | `BAAI/bge-m3`, `intfloat/multilingual-e5-large`, `intfloat/multilingual-e5-large-instruct`, `intfloat/multilingual-e5-base`, ... | `xlmr_unigram` | `8,192` |
-| 297 | `baai/bge-small-en-v1.5` | `BAAI/bge-base-en-v1.5`, `BAAI/bge-large-en-v1.5`, `Xenova/bge-base-en-v1.5`, `Xenova/all-MiniLM-L6-v2`, ... | `bert_word_piece` | `8,192` |
-| 298 | `qwen/qwen3-embedding-8b` | `Qwen/Qwen3-Embedding-0.6B`, `Qwen/Qwen3-Embedding-4B`, `Qwen/Qwen3-Embedding-8B`, `Qwen/Qwen3-Reranker-8B` | `qwen_bpe` | `32,768` |
-| 299 | `voyageai/voyage-3-large` | `voyage-3-large`, `voyage-3`, `voyage-3-lite`, `voyage-code-3`, ... | `llama3_bpe` | `32,000` |
-| 300 | `nanbeige/nanbeige4.3-3b` | `Nanbeige/Nanbeige4.3-3B`, `nanbeige4.3`, `nanbeige-4.3` | `nanbeige_sentence_piece` | `131,072` |
-| 301 | `lgai-exaone/exaone-3.5-32b-instruct` | `LGAI-EXAONE/EXAONE-3.5-7.8B-Instruct`, `LGAI-EXAONE/EXAONE-Deep-32B`, `exaone-3.5` | `exaone_bpe` | `32,768` |
-| 302 | `deepseek/deepseek-v2.5` | `deepseek-ai/DeepSeek-V2.5`, `deepseek-ai/DeepSeek-Coder-V2-Instruct`, `deepseek-v2.5` | `deep_seek_v2_bpe` | `131,072` |
-| 303 | `deepseek/deepseek-coder-33b-instruct` | `deepseek-ai/deepseek-coder-6.7b-instruct`, `deepseek-ai/deepseek-coder-33b-instruct` | `deep_seek_coder_v1_bpe` | `16,384` |
-| 304 | `deepseek/deepseek-flash` | `deepseek-flash`, `DeepSeek-Flash` | `deep_seek_bpe` | `1,048,576` |
-| 305 | `alibaba/qwen-max` | `qwen-max`, `qwen-turbo`, `qwen-flash`, `qwen-flash-character`, ... | `qwen_bpe` | `1,000,000` |
-| 306 | `minimax/minimax-m2.1` | `MiniMax-M2`, `MiniMax-M2.1` | `mini_max_bpe` | `196,608` |
-| 307 | `humain-ai/allam-2-7b` | `allam-2-7b` | `llama3_bpe` | `32,768` |
-| 308 | `facebook/opt-125m` | `facebook/opt-1.3b`, `facebook/opt-6.7b`, `facebook/opt-30b`, `microsoft/phi-2` | `gpt2_r50k` | `2,048` |
+| 296 | `baai/bge-m3` | `BAAI/bge-m3` | `xlmr_unigram` | `8,192` |
+| 297 | `intfloat/multilingual-e5-large` | `intfloat/multilingual-e5-large-instruct`, `intfloat/multilingual-e5-base`, `intfloat/multilingual-e5-small`, `jinaai/jina-embeddings-v3`, ... | `xlmr_whitespace_unigram` | `8,192` |
+| 298 | `baai/bge-small-en-v1.5` | `BAAI/bge-base-en-v1.5`, `BAAI/bge-large-en-v1.5`, `Xenova/bge-base-en-v1.5`, `Xenova/all-MiniLM-L6-v2`, ... | `bert_word_piece` | `8,192` |
+| 299 | `ibm-granite/granite-embedding-small-english-r2` | `ibm-granite/granite-embedding-278m-multilingual`, `granite-embedding-small-english-r2`, `answerdotai/ModernBERT-base` | `modern_bert_bpe` | `8,192` |
+| 300 | `qwen/qwen3-embedding-8b` | `Qwen/Qwen3-Embedding-0.6B`, `Qwen/Qwen3-Embedding-4B`, `Qwen/Qwen3-Embedding-8B`, `Qwen/Qwen3-Reranker-8B` | `qwen_bpe` | `32,768` |
+| 301 | `voyageai/voyage-3-large` | `voyage-3-large`, `voyage-3`, `voyage-3-lite`, `voyage-code-3`, ... | `llama3_bpe` | `32,000` |
+| 302 | `nanbeige/nanbeige4.3-3b` | `Nanbeige/Nanbeige4.3-3B`, `nanbeige4.3`, `nanbeige-4.3` | `nanbeige_sentence_piece` | `131,072` |
+| 303 | `lgai-exaone/exaone-3.5-32b-instruct` | `LGAI-EXAONE/EXAONE-3.5-7.8B-Instruct`, `LGAI-EXAONE/EXAONE-Deep-32B`, `exaone-3.5` | `exaone_bpe` | `32,768` |
+| 304 | `deepseek/deepseek-v2.5` | `deepseek-ai/DeepSeek-V2.5`, `deepseek-ai/DeepSeek-Coder-V2-Instruct`, `deepseek-v2.5` | `deep_seek_v2_bpe` | `131,072` |
+| 305 | `deepseek/deepseek-coder-33b-instruct` | `deepseek-ai/deepseek-coder-6.7b-instruct`, `deepseek-ai/deepseek-coder-33b-instruct` | `deep_seek_coder_v1_bpe` | `16,384` |
+| 306 | `deepseek/deepseek-flash` | `deepseek-flash`, `DeepSeek-Flash` | `deep_seek_bpe` | `1,048,576` |
+| 307 | `alibaba/qwen-max` | `qwen-max`, `qwen-turbo`, `qwen-flash`, `qwen-flash-character`, ... | `qwen_bpe` | `1,000,000` |
+| 308 | `minimax/minimax-m2.1` | `MiniMax-M2`, `MiniMax-M2.1` | `mini_max_bpe` | `196,608` |
+| 309 | `humain-ai/allam-2-7b` | `allam-2-7b` | `llama3_bpe` | `32,768` |
+| 310 | `facebook/opt-125m` | `facebook/opt-1.3b`, `facebook/opt-6.7b`, `facebook/opt-30b`, `microsoft/phi-2` | `gpt2_r50k` | `2,048` |

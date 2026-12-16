@@ -66,6 +66,18 @@ pub enum TokenizerFamily {
     DeepSeekCoderV1Bpe,
     ExaoneBpe,
     NanbeigeSentencePiece,
+    Qwen35Bpe,
+    MistralLarge4Bpe,
+    CoherePlusBpe,
+    Hy4Bpe,
+    Ernie55Bpe,
+    Lfm3Bpe,
+    Gemma4SentencePiece,
+    Granite4Bpe,
+    InternLm2SentencePiece,
+    HyMt2Bpe,
+    ModernBertBpe,
+    XlmrWhitespaceUnigram,
 }
 
 impl TokenizerFamily {
@@ -111,6 +123,19 @@ impl TokenizerFamily {
             Self::DeepSeekCoderV1Bpe => 37,
             Self::ExaoneBpe => 38,
             Self::NanbeigeSentencePiece => 39,
+            Self::Qwen35Bpe => 40,
+            Self::MistralLarge4Bpe => 41,
+            Self::CoherePlusBpe => 42,
+            Self::Hy4Bpe => 43,
+            Self::Ernie55Bpe => 44,
+            Self::Lfm3Bpe => 45,
+            Self::Gemma4SentencePiece => 46,
+            Self::Granite4Bpe => 47,
+            Self::InternLm2SentencePiece => 48,
+            Self::HyMt2Bpe => 49,
+            Self::ModernBertBpe => 50,
+            // Shares `XlmrUnigram` (`table_id = 35`) mmap table (`0` extra memory!), differing only in `WhitespaceSplit` pretok!
+            Self::XlmrWhitespaceUnigram => 35,
         }
     }
 
@@ -122,31 +147,42 @@ impl TokenizerFamily {
             | Self::Llama4Bpe
             | Self::MiniMaxBpe
             | Self::Inkling2Bpe
-            | Self::FlintBpe => PretokMode::OpenAiO200k,
+            | Self::FlintBpe
+            | Self::MistralLarge4Bpe
+            | Self::CoherePlusBpe => PretokMode::OpenAiO200k,
             Self::MotifBpe => PretokMode::SuperBpeO200k,
             Self::BertWordPiece => PretokMode::BertWordPiece,
             Self::XlmrUnigram => PretokMode::XlmrUnigram,
+            Self::XlmrWhitespaceUnigram => PretokMode::XlmrWhitespaceUnigram,
             Self::ExaoneBpe => PretokMode::Gpt2SingleDigitNfkc,
             Self::Cl100kBase
             | Self::Llama3Bpe
             | Self::GlmBpe
             | Self::Glm4Bpe
             | Self::LfmBpe
+            | Self::Lfm3Bpe
             | Self::MiniCpmBpe => PretokMode::Cl100kLlama3,
-            Self::QwenBpe | Self::HunyuanBpe | Self::LingBpe => PretokMode::Qwen,
+            Self::QwenBpe | Self::Qwen35Bpe | Self::HunyuanBpe | Self::LingBpe => PretokMode::Qwen,
             Self::MistralTekken => PretokMode::MistralTekken,
-            Self::DeepSeekBpe => PretokMode::DeepSeekV3,
+            Self::DeepSeekBpe | Self::Ernie55Bpe | Self::Hy4Bpe | Self::HyMt2Bpe => {
+                PretokMode::DeepSeekV3
+            }
             Self::KimiTiktoken => PretokMode::Kimi,
             Self::GeminiSentencePiece
+            | Self::Gemma4SentencePiece
             | Self::ErgoSentencePiece
             | Self::YiSentencePiece
             | Self::ErnieSentencePiece => PretokMode::SentencePiece,
+            Self::InternLm2SentencePiece => PretokMode::SentencePieceNoDigitSplit,
             Self::GrokSentencePiece
             | Self::SolarSentencePiece
             | Self::Llama2SentencePiece
             | Self::MistralSentencePiece
             | Self::NanbeigeSentencePiece => PretokMode::SentencePiecePrepend,
-            Self::Gpt2R50k | Self::GraniteBpe => PretokMode::Gpt2ByteLevel,
+            Self::Gpt2R50k
+            | Self::GraniteBpe
+            | Self::Granite4Bpe => PretokMode::Gpt2ByteLevel,
+            Self::ModernBertBpe => PretokMode::ModernBertByteLevel,
             Self::CohereBpe
             | Self::StarCoderBpe
             | Self::SmolLmBpe
@@ -198,6 +234,18 @@ impl TokenizerFamily {
             Self::DeepSeekCoderV1Bpe => Some(("deepseek_coder_v1.anytokbpe", "deepseek_coder_v1_tokenizer.json", false)),
             Self::ExaoneBpe => Some(("exaone35.anytokbpe", "exaone35_tokenizer.json", false)),
             Self::NanbeigeSentencePiece => Some(("nanbeige43.anytokbpe", "nanbeige43_tokenizer.json", false)),
+            Self::Qwen35Bpe => Some(("qwen35.anytokbpe", "qwen35_tokenizer.json", false)),
+            Self::MistralLarge4Bpe => Some(("mistral_large4.anytokbpe", "mistral_large4_tokenizer.json", false)),
+            Self::CoherePlusBpe => Some(("cohere_plus.anytokbpe", "cohere_plus_tokenizer.json", false)),
+            Self::Hy4Bpe => Some(("hy4.anytokbpe", "hy4_tokenizer.json", false)),
+            Self::Ernie55Bpe => Some(("ernie55.anytokbpe", "ernie55_tokenizer.json", false)),
+            Self::Lfm3Bpe => Some(("lfm3.anytokbpe", "lfm3_tokenizer.json", false)),
+            Self::Gemma4SentencePiece => Some(("gemma4_sp.anytokbpe", "gemma4_sp_tokenizer.json", false)),
+            Self::Granite4Bpe => Some(("granite4.anytokbpe", "granite4_tokenizer.json", false)),
+            Self::InternLm2SentencePiece => Some(("internlm2.anytokbpe", "internlm2_tokenizer.json", false)),
+            Self::HyMt2Bpe => Some(("hy_mt2.anytokbpe", "hy_mt2_tokenizer.json", false)),
+            Self::ModernBertBpe => Some(("modernbert.anytokbpe", "modernbert_tokenizer.json", false)),
+            Self::XlmrWhitespaceUnigram => Some(("xlmr_ug.anytokbpe", "xlmr_ug_tokenizer.json", false)),
         }
     }
 
@@ -244,6 +292,18 @@ impl TokenizerFamily {
             Self::DeepSeekCoderV1Bpe => Some(include_bytes!("../vocabs/deepseek_coder_v1.ezbpe")),
             Self::ExaoneBpe => Some(include_bytes!("../vocabs/exaone35.ezbpe")),
             Self::NanbeigeSentencePiece => Some(include_bytes!("../vocabs/nanbeige43.ezbpe")),
+            Self::Qwen35Bpe => Some(include_bytes!("../vocabs/qwen35.ezbpe")),
+            Self::MistralLarge4Bpe => Some(include_bytes!("../vocabs/mistral_large4.ezbpe")),
+            Self::CoherePlusBpe => Some(include_bytes!("../vocabs/cohere_plus.ezbpe")),
+            Self::Hy4Bpe => Some(include_bytes!("../vocabs/hy4.ezbpe")),
+            Self::Ernie55Bpe => Some(include_bytes!("../vocabs/ernie55.ezbpe")),
+            Self::Lfm3Bpe => Some(include_bytes!("../vocabs/lfm3.ezbpe")),
+            Self::Gemma4SentencePiece => Some(include_bytes!("../vocabs/gemma4_sp.ezbpe")),
+            Self::Granite4Bpe => Some(include_bytes!("../vocabs/granite4.ezbpe")),
+            Self::InternLm2SentencePiece => Some(include_bytes!("../vocabs/internlm2.ezbpe")),
+            Self::HyMt2Bpe => Some(include_bytes!("../vocabs/hy_mt2.ezbpe")),
+            Self::ModernBertBpe => Some(include_bytes!("../vocabs/modernbert.ezbpe")),
+            Self::XlmrWhitespaceUnigram => Some(include_bytes!("../vocabs/xlmr_ug.ezbpe")),
         }
     }
 }
@@ -257,7 +317,23 @@ struct RankSlot {
 }
 
 const EMPTY_RANK: u32 = u32::MAX;
-const BINARY_CACHE_MAGIC: &[u8; 8] = b"ATBPE004";
+const BINARY_CACHE_MAGIC: &[u8; 8] = b"ATBPE005";
+
+#[inline]
+fn ezbpe_signature(ez_bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325 ^ (ez_bytes.len() as u64);
+    let head = &ez_bytes[..ez_bytes.len().min(32)];
+    for &b in head {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    let tail_start = ez_bytes.len().saturating_sub(32);
+    for &b in &ez_bytes[tail_start..] {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
 const FLAG_EXACT_VOCAB: u8 = 0b0000_0001;
 const FLAG_CHAR_LEVEL_SP: u8 = 0b0000_0010;
 const FLAG_WORDPIECE: u8 = 0b0000_0100;
@@ -656,13 +732,15 @@ impl FlatRankTable {
 
         let norm_str = root.get("normalizer").map(Value::to_string).unwrap_or_default();
         let pt_str = root.get("pre_tokenizer").map(Value::to_string).unwrap_or_default();
-        let is_byte_fallback_sp = root
+        let is_byte_fallback_sp = (root
             .pointer("/model/byte_fallback")
             .and_then(Value::as_bool)
             .unwrap_or(false)
             || norm_str.contains("▁")
             || norm_str.contains("\\u2581")
-            || pt_str.contains("\"Metaspace\"");
+            || pt_str.contains("\"Metaspace\"")
+            || pt_str.contains("\"MergedWithNext\""))
+            && !pt_str.contains("\"ByteLevel\"");
 
         let auto_mode = detect_hf_pretok_mode(&root, &norm_str, is_byte_fallback_sp);
 
@@ -863,6 +941,10 @@ impl FlatRankTable {
     // ========================================================================
 
     pub fn save_binary_cache(&self, path: &Path) -> Result<(), String> {
+        self.save_binary_cache_with_sig(path, 0)
+    }
+
+    pub fn save_binary_cache_with_sig(&self, path: &Path, ez_sig: u64) -> Result<(), String> {
         let cap = self.mask + 1;
         let slots_bytes = cap * std::mem::size_of::<RankSlot>();
         let lengths_bytes = cap * std::mem::size_of::<u16>();
@@ -892,6 +974,7 @@ impl FlatRankTable {
         hdr[16..24].copy_from_slice(&(cap as u64).to_le_bytes());
         hdr[24..32].copy_from_slice(&(self.entry_count as u64).to_le_bytes());
         hdr[32..40].copy_from_slice(&(self.slab_len as u64).to_le_bytes());
+        hdr[40..48].copy_from_slice(&ez_sig.to_le_bytes());
         out.extend_from_slice(&hdr);
 
         // 2. 256 KB `pair2_ranks[65536]` aligned at byte 64
@@ -920,6 +1003,10 @@ impl FlatRankTable {
 
     /// Maps `.anytokbpe` directly into virtual address space via POSIX `mmap` in ~6 µs (`0 mallocs`, `0 memcpy`)!
     pub fn load_binary_cache(path: &Path) -> Option<Self> {
+        Self::load_binary_cache_with_sig(path, None)
+    }
+
+    pub fn load_binary_cache_with_sig(path: &Path, expected_sig: Option<u64>) -> Option<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
@@ -947,6 +1034,12 @@ impl FlatRankTable {
             let validate = || -> Option<Self> {
                 if &bytes[0..8] != BINARY_CACHE_MAGIC {
                     return None;
+                }
+                if let Some(exp) = expected_sig {
+                    let actual_sig = u64::from_le_bytes(bytes[40..48].try_into().ok()?);
+                    if actual_sig != exp {
+                        return None;
+                    }
                 }
                 let table_id = bytes[8];
                 let flags = bytes[9];
@@ -1069,7 +1162,7 @@ fn detect_hf_pretok_mode(root: &Value, norm_str: &str, is_sp: bool) -> PretokMod
         return PretokMode::SentencePiece;
     }
 
-    if pt_str.contains("4e00") || pt_str.contains("u4e00") {
+    if pt_str.contains("4e00") || pt_str.contains("u4e00") || pt_str.contains("一-龥") {
         PretokMode::DeepSeekV3
     } else if pt_str.contains("&&[^\\\\p{Han}]") || pt_str.contains("&&[^\\p{Han}]") {
         PretokMode::Kimi
@@ -1788,15 +1881,36 @@ pub fn default_tiktoken_cache_path() -> Option<PathBuf> {
 
 fn load_or_compile_family_table(family: TokenizerFamily) -> Option<FlatRankTable> {
     let (bin_name, src_name, is_tiktoken) = family.cache_files()?;
+    let ez_opt = family.embedded_ezbpe();
+    let expected_sig = ez_opt.map(ezbpe_signature);
 
-    // 1. Zero-copy POSIX `mmap` fast-path (~11.5 µs) if local `.anytokbpe` cache exists
+    // 1. Zero-copy POSIX `mmap` fast-path (~6 µs) verified against embedded `.ezbpe` signature!
     if let Some(dir) = anytok_cache_dir() {
         let bin = dir.join(bin_name);
-        if let Some(t) = FlatRankTable::load_binary_cache(&bin) {
+        if let Some(t) = FlatRankTable::load_binary_cache_with_sig(&bin, expected_sig) {
             return Some(t);
         }
+    }
 
-        // 2. Optional user-supplied custom source override in `~/.cache/anytok/`
+    // 2. 100% Self-Contained Embedded `.ezbpe` Vocabulary (Zero downloads, 100% air-gapped, immune to stale JSON caches!)
+    if let Some(ez_bytes) = ez_opt
+        && let Ok(tbl) = FlatRankTable::from_ezbpe_bytes(ez_bytes)
+    {
+        let sig = expected_sig.unwrap_or(0);
+        if let Some(dir) = anytok_cache_dir() {
+            let bin = dir.join(bin_name);
+            if tbl.save_binary_cache_with_sig(&bin, sig).is_ok()
+                && let Some(mapped) = FlatRankTable::load_binary_cache_with_sig(&bin, Some(sig))
+            {
+                return Some(mapped);
+            }
+        }
+        return Some(tbl);
+    }
+
+    // 3. Fallback custom user-supplied source override in `~/.cache/anytok/` (only for families without embedded `.ezbpe`)
+    if let Some(dir) = anytok_cache_dir() {
+        let bin = dir.join(bin_name);
         let src = dir.join(src_name);
         if src.exists() {
             let compiled = if is_tiktoken {
@@ -1814,22 +1928,6 @@ fn load_or_compile_family_table(family: TokenizerFamily) -> Option<FlatRankTable
                 return FlatRankTable::load_binary_cache(&bin).or(Some(compiled));
             }
         }
-    }
-
-    // 3. 100% Self-Contained Embedded `.ezbpe` Vocabulary (Zero downloads, 100% air-gapped!)
-    //    Automatically promotes to local `.anytokbpe` `mmap` cache if `$HOME/.cache/anytok` is writable!
-    if let Some(ez_bytes) = family.embedded_ezbpe()
-        && let Ok(tbl) = FlatRankTable::from_ezbpe_bytes(ez_bytes)
-    {
-        if let Some(dir) = anytok_cache_dir() {
-            let bin = dir.join(bin_name);
-            if tbl.save_binary_cache(&bin).is_ok()
-                && let Some(mapped) = FlatRankTable::load_binary_cache(&bin)
-            {
-                return Some(mapped);
-            }
-        }
-        return Some(tbl);
     }
 
     None
@@ -2034,6 +2132,17 @@ pub fn preload_all_exact_tables() {
         TokenizerFamily::DeepSeekCoderV1Bpe,
         TokenizerFamily::ExaoneBpe,
         TokenizerFamily::NanbeigeSentencePiece,
+        TokenizerFamily::Qwen35Bpe,
+        TokenizerFamily::MistralLarge4Bpe,
+        TokenizerFamily::CoherePlusBpe,
+        TokenizerFamily::Hy4Bpe,
+        TokenizerFamily::Ernie55Bpe,
+        TokenizerFamily::Lfm3Bpe,
+        TokenizerFamily::Gemma4SentencePiece,
+        TokenizerFamily::Granite4Bpe,
+        TokenizerFamily::InternLm2SentencePiece,
+        TokenizerFamily::HyMt2Bpe,
+        TokenizerFamily::ModernBertBpe,
     ] {
         let _ = exact_table_for_family(fam);
     }
@@ -2189,12 +2298,16 @@ fn adjust_for_tokenizer_family(
         TokenizerFamily::O200kBase
         | TokenizerFamily::Llama4Bpe
         | TokenizerFamily::MiniMaxBpe
-        | TokenizerFamily::Inkling2Bpe => normalized_o200k,
+        | TokenizerFamily::Inkling2Bpe
+        | TokenizerFamily::MistralLarge4Bpe
+        | TokenizerFamily::CoherePlusBpe => normalized_o200k,
         TokenizerFamily::MotifBpe => normalized_o200k * 0.85,
         TokenizerFamily::Cl100kBase
         | TokenizerFamily::GlmBpe
         | TokenizerFamily::Glm4Bpe
         | TokenizerFamily::LfmBpe
+        | TokenizerFamily::Lfm3Bpe
+        | TokenizerFamily::Granite4Bpe
         | TokenizerFamily::MiniCpmBpe => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.032 + 0.15 * non_ascii_ratio)
@@ -2204,7 +2317,9 @@ fn adjust_for_tokenizer_family(
             normalized_o200k * (1.082 + 0.06 * punct_ratio)
         }
         TokenizerFamily::GeminiSentencePiece
+        | TokenizerFamily::Gemma4SentencePiece
         | TokenizerFamily::ErgoSentencePiece
+        | TokenizerFamily::InternLm2SentencePiece
         | TokenizerFamily::CohereBpe => normalized_o200k * 0.972,
         TokenizerFamily::YiSentencePiece
         | TokenizerFamily::ErnieSentencePiece
@@ -2214,18 +2329,25 @@ fn adjust_for_tokenizer_family(
         | TokenizerFamily::MistralSentencePiece
         | TokenizerFamily::NanbeigeSentencePiece
         | TokenizerFamily::BertWordPiece
-        | TokenizerFamily::XlmrUnigram => normalized_o200k * 1.15,
+        | TokenizerFamily::XlmrUnigram
+        | TokenizerFamily::XlmrWhitespaceUnigram => normalized_o200k * 1.15,
         TokenizerFamily::Llama3Bpe => normalized_o200k * 1.015,
-        TokenizerFamily::DeepSeekBpe | TokenizerFamily::FlintBpe => {
+        TokenizerFamily::DeepSeekBpe
+        | TokenizerFamily::FlintBpe
+        | TokenizerFamily::Ernie55Bpe
+        | TokenizerFamily::Hy4Bpe
+        | TokenizerFamily::HyMt2Bpe => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.018 - 0.10 * non_ascii_ratio).max(0.82)
         }
         TokenizerFamily::QwenBpe
+        | TokenizerFamily::Qwen35Bpe
         | TokenizerFamily::HunyuanBpe
         | TokenizerFamily::LingBpe => normalized_o200k * 1.008,
         TokenizerFamily::MistralTekken | TokenizerFamily::Falcon3Bpe => normalized_o200k * 1.012,
         TokenizerFamily::Gpt2R50k
         | TokenizerFamily::GraniteBpe
+        | TokenizerFamily::ModernBertBpe
         | TokenizerFamily::StarCoderBpe
         | TokenizerFamily::SmolLmBpe
         | TokenizerFamily::DeepSeekV2Bpe

@@ -578,8 +578,8 @@ batch_discount = 0.50
 id = "ollama/bespoke-minicheck"
 aliases = ["bespoke-minicheck"]
 provider = "ollama"
-tokenizer = "llama3_bpe"
-context_window = 131072
+tokenizer = "intern_lm2_sentence_piece"
+context_window = 32768
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -3029,8 +3029,8 @@ batch_discount = 0.50
 id = "ollama/gemma4"
 aliases = ["gemma4"]
 provider = "ollama"
-tokenizer = "gemini_sentence_piece"
-context_window = 131072
+tokenizer = "gemma4_sentence_piece"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -3500,7 +3500,7 @@ batch_discount = 0.50
 id = "ollama/granite-embedding"
 aliases = ["granite-embedding"]
 provider = "ollama"
-tokenizer = "bert_word_piece"
+tokenizer = "modern_bert_bpe"
 context_window = 8192
 max_output_tokens = 8192
 verified_accuracy = 100.0
@@ -3959,7 +3959,7 @@ batch_discount = 0.50
 id = "ollama/granite4.2"
 aliases = ["granite4.2"]
 provider = "ollama"
-tokenizer = "granite_bpe"
+tokenizer = "granite4_bpe"
 context_window = 131072
 max_output_tokens = 32768
 verified_accuracy = 100.0
@@ -4035,7 +4035,7 @@ batch_discount = 0.50
 id = "ollama/hy4"
 aliases = ["hy4"]
 provider = "ollama"
-tokenizer = "hunyuan_bpe"
+tokenizer = "hy4_bpe"
 context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
@@ -4158,8 +4158,8 @@ batch_discount = 0.50
 id = "ollama/internlm2"
 aliases = ["internlm2"]
 provider = "ollama"
-tokenizer = "yi_sentence_piece"
-context_window = 65536
+tokenizer = "intern_lm2_sentence_piece"
+context_window = 32768
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -4585,7 +4585,7 @@ batch_discount = 0.50
 id = "ollama/lfm2.5"
 aliases = ["lfm2.5"]
 provider = "ollama"
-tokenizer = "lfm_bpe"
+tokenizer = "lfm3_bpe"
 context_window = 131072
 max_output_tokens = 32768
 verified_accuracy = 100.0
@@ -4623,7 +4623,7 @@ batch_discount = 0.50
 id = "ollama/lfm2.5-thinking"
 aliases = ["lfm2.5-thinking"]
 provider = "ollama"
-tokenizer = "lfm_bpe"
+tokenizer = "lfm3_bpe"
 context_window = 131072
 max_output_tokens = 32768
 verified_accuracy = 100.0
@@ -4661,7 +4661,7 @@ batch_discount = 0.50
 id = "ollama/lfm3"
 aliases = ["lfm3"]
 provider = "ollama"
-tokenizer = "lfm_bpe"
+tokenizer = "lfm3_bpe"
 context_window = 131072
 max_output_tokens = 32768
 verified_accuracy = 100.0
@@ -4699,7 +4699,7 @@ batch_discount = 0.50
 id = "ollama/lfm3-audio"
 aliases = ["lfm3-audio"]
 provider = "ollama"
-tokenizer = "lfm_bpe"
+tokenizer = "lfm3_bpe"
 context_window = 131072
 max_output_tokens = 32768
 verified_accuracy = 100.0
@@ -4737,7 +4737,7 @@ batch_discount = 0.50
 id = "ollama/lfm3-omni"
 aliases = ["lfm3-omni"]
 provider = "ollama"
-tokenizer = "lfm_bpe"
+tokenizer = "lfm3_bpe"
 context_window = 131072
 max_output_tokens = 32768
 verified_accuracy = 100.0
@@ -4778,7 +4778,7 @@ batch_discount = 0.50
 id = "ollama/lfm3-vl"
 aliases = ["lfm3-vl"]
 provider = "ollama"
-tokenizer = "lfm_bpe"
+tokenizer = "lfm3_bpe"
 context_window = 131072
 max_output_tokens = 32768
 verified_accuracy = 100.0
@@ -6300,8 +6300,8 @@ batch_discount = 0.50
 id = "ollama/mistral-large-4"
 aliases = ["mistral-large-4"]
 provider = "ollama"
-tokenizer = "mistral_tekken"
-context_window = 262144
+tokenizer = "mistral_large4_bpe"
+context_window = 1048576
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -6900,8 +6900,8 @@ batch_discount = 0.50
 id = "ollama/nemotron-3-nano"
 aliases = ["nemotron-3-nano"]
 provider = "ollama"
-tokenizer = "llama3_bpe"
-context_window = 131072
+tokenizer = "mistral_tekken"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -6938,8 +6938,8 @@ batch_discount = 0.50
 id = "ollama/nemotron-3-super"
 aliases = ["nemotron-3-super"]
 provider = "ollama"
-tokenizer = "llama3_bpe"
-context_window = 131072
+tokenizer = "mistral_tekken"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -6958,7 +6958,10 @@ enum_item_tokens = 2
 structured_output_base_tokens = 12
 
 [models.vision]
-strategy = "unsupported"
+strategy = "patch_grid"
+patch_size = 28
+min_tokens = 64
+max_tokens = 8192
 
 [models.media]
 pdf_tokens_per_page = 1000
@@ -6976,8 +6979,8 @@ batch_discount = 0.50
 id = "ollama/nemotron-3-ultra"
 aliases = ["nemotron-3-ultra"]
 provider = "ollama"
-tokenizer = "llama3_bpe"
-context_window = 131072
+tokenizer = "mistral_tekken"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -7014,8 +7017,8 @@ batch_discount = 0.50
 id = "ollama/nemotron-3.5-bolt"
 aliases = ["nemotron-3.5-bolt"]
 provider = "ollama"
-tokenizer = "llama3_bpe"
-context_window = 131072
+tokenizer = "mistral_tekken"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -7052,8 +7055,8 @@ batch_discount = 0.50
 id = "ollama/nemotron-3.5-lightning"
 aliases = ["nemotron-3.5-lightning"]
 provider = "ollama"
-tokenizer = "llama3_bpe"
-context_window = 131072
+tokenizer = "mistral_tekken"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -7090,8 +7093,8 @@ batch_discount = 0.50
 id = "ollama/nemotron-3.5-super"
 aliases = ["nemotron-3.5-super"]
 provider = "ollama"
-tokenizer = "llama3_bpe"
-context_window = 131072
+tokenizer = "mistral_tekken"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -7110,7 +7113,10 @@ enum_item_tokens = 2
 structured_output_base_tokens = 12
 
 [models.vision]
-strategy = "unsupported"
+strategy = "patch_grid"
+patch_size = 28
+min_tokens = 64
+max_tokens = 8192
 
 [models.media]
 pdf_tokens_per_page = 1000
@@ -7204,8 +7210,8 @@ batch_discount = 0.50
 id = "ollama/nemotron3"
 aliases = ["nemotron3"]
 provider = "ollama"
-tokenizer = "llama3_bpe"
-context_window = 131072
+tokenizer = "mistral_tekken"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -7432,7 +7438,7 @@ batch_discount = 0.50
 id = "ollama/nomic-embed-text-v2-moe"
 aliases = ["nomic-embed-text-v2-moe"]
 provider = "ollama"
-tokenizer = "xlmr_unigram"
+tokenizer = "xlmr_whitespace_unigram"
 context_window = 8192
 max_output_tokens = 8192
 verified_accuracy = 100.0
@@ -8191,7 +8197,7 @@ batch_discount = 0.50
 id = "ollama/paraphrase-multilingual"
 aliases = ["paraphrase-multilingual"]
 provider = "ollama"
-tokenizer = "xlmr_unigram"
+tokenizer = "xlmr_whitespace_unigram"
 context_window = 8192
 max_output_tokens = 8192
 verified_accuracy = 100.0
@@ -9108,8 +9114,8 @@ batch_discount = 0.50
 id = "ollama/qwen3.5"
 aliases = ["qwen3.5"]
 provider = "ollama"
-tokenizer = "qwen_bpe"
-context_window = 131072
+tokenizer = "qwen35_bpe"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -9149,8 +9155,8 @@ batch_discount = 0.50
 id = "ollama/qwen3.6"
 aliases = ["qwen3.6"]
 provider = "ollama"
-tokenizer = "qwen_bpe"
-context_window = 131072
+tokenizer = "qwen35_bpe"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -9169,7 +9175,10 @@ enum_item_tokens = 2
 structured_output_base_tokens = 12
 
 [models.vision]
-strategy = "unsupported"
+strategy = "patch_grid"
+patch_size = 28
+min_tokens = 64
+max_tokens = 8192
 
 [models.media]
 pdf_tokens_per_page = 1000
@@ -9187,8 +9196,8 @@ batch_discount = 0.50
 id = "ollama/qwen3.8"
 aliases = ["qwen3.8"]
 provider = "ollama"
-tokenizer = "qwen_bpe"
-context_window = 131072
+tokenizer = "qwen35_bpe"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -9228,8 +9237,8 @@ batch_discount = 0.50
 id = "ollama/qwen3.8-flash-next"
 aliases = ["qwen3.8-flash-next"]
 provider = "ollama"
-tokenizer = "qwen_bpe"
-context_window = 131072
+tokenizer = "qwen35_bpe"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -9269,8 +9278,8 @@ batch_discount = 0.50
 id = "ollama/qwen4"
 aliases = ["qwen4"]
 provider = "ollama"
-tokenizer = "qwen_bpe"
-context_window = 131072
+tokenizer = "qwen35_bpe"
+context_window = 262144
 max_output_tokens = 32768
 verified_accuracy = 100.0
 
@@ -9803,7 +9812,7 @@ batch_discount = 0.50
 id = "ollama/snowflake-arctic-embed2"
 aliases = ["snowflake-arctic-embed2"]
 provider = "ollama"
-tokenizer = "xlmr_unigram"
+tokenizer = "xlmr_whitespace_unigram"
 context_window = 8192
 max_output_tokens = 8192
 verified_accuracy = 100.0
@@ -11369,7 +11378,7 @@ batch_discount = 0.50
 
 [[models]]
 id = "baai/bge-m3"
-aliases = ["BAAI/bge-m3", "intfloat/multilingual-e5-large", "intfloat/multilingual-e5-large-instruct", "intfloat/multilingual-e5-base", "intfloat/multilingual-e5-small", "jinaai/jina-embeddings-v3", "Snowflake/snowflake-arctic-embed-m-v2.0", "Snowflake/snowflake-arctic-embed-l-v2.0", "xlm-roberta-base", "xlm-roberta-large"]
+aliases = ["BAAI/bge-m3"]
 provider = "huggingface"
 tokenizer = "xlmr_unigram"
 context_window = 8192
@@ -11406,10 +11415,86 @@ cache_write_usd_per_m = 0.01
 batch_discount = 0.50
 
 [[models]]
+id = "intfloat/multilingual-e5-large"
+aliases = ["intfloat/multilingual-e5-large-instruct", "intfloat/multilingual-e5-base", "intfloat/multilingual-e5-small", "jinaai/jina-embeddings-v3", "Snowflake/snowflake-arctic-embed-m-v2.0", "Snowflake/snowflake-arctic-embed-l-v2.0", "xlm-roberta-base", "xlm-roberta-large"]
+provider = "huggingface"
+tokenizer = "xlmr_whitespace_unigram"
+context_window = 8192
+max_output_tokens = 1
+verified_accuracy = 100.0
+
+[models.chat_overhead]
+base_tokens = 3
+per_message_tokens = 4
+per_name_tokens = 1
+tool_call_tokens = 10
+tool_result_tokens = 5
+
+[models.tools_overhead]
+activation_tokens = 20
+per_tool_tokens = 9
+per_property_tokens = 3
+enum_item_tokens = 2
+structured_output_base_tokens = 12
+
+[models.vision]
+strategy = "unsupported"
+
+[models.media]
+pdf_tokens_per_page = 1000
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 0.01
+output_usd_per_m = 0.0
+cache_read_usd_per_m = 0.0025
+cache_write_usd_per_m = 0.01
+batch_discount = 0.50
+
+[[models]]
 id = "baai/bge-small-en-v1.5"
-aliases = ["BAAI/bge-base-en-v1.5", "BAAI/bge-large-en-v1.5", "Xenova/bge-base-en-v1.5", "Xenova/all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2", "nomic-ai/nomic-embed-text-v1.5", "mixedbread-ai/mxbai-embed-large-v1", "Snowflake/snowflake-arctic-embed-m", "Snowflake/snowflake-arctic-embed-l", "ibm-granite/granite-embedding-small-english-r2", "bert-base-uncased"]
+aliases = ["BAAI/bge-base-en-v1.5", "BAAI/bge-large-en-v1.5", "Xenova/bge-base-en-v1.5", "Xenova/all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2", "nomic-ai/nomic-embed-text-v1.5", "mixedbread-ai/mxbai-embed-large-v1", "Snowflake/snowflake-arctic-embed-m", "Snowflake/snowflake-arctic-embed-l", "bert-base-uncased"]
 provider = "huggingface"
 tokenizer = "bert_word_piece"
+context_window = 8192
+max_output_tokens = 1
+verified_accuracy = 100.0
+
+[models.chat_overhead]
+base_tokens = 3
+per_message_tokens = 4
+per_name_tokens = 1
+tool_call_tokens = 10
+tool_result_tokens = 5
+
+[models.tools_overhead]
+activation_tokens = 20
+per_tool_tokens = 9
+per_property_tokens = 3
+enum_item_tokens = 2
+structured_output_base_tokens = 12
+
+[models.vision]
+strategy = "unsupported"
+
+[models.media]
+pdf_tokens_per_page = 1000
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 0.01
+output_usd_per_m = 0.0
+cache_read_usd_per_m = 0.0025
+cache_write_usd_per_m = 0.01
+batch_discount = 0.50
+
+[[models]]
+id = "ibm-granite/granite-embedding-small-english-r2"
+aliases = ["ibm-granite/granite-embedding-278m-multilingual", "granite-embedding-small-english-r2", "answerdotai/ModernBERT-base"]
+provider = "ibm"
+tokenizer = "modern_bert_bpe"
 context_window = 8192
 max_output_tokens = 1
 verified_accuracy = 100.0
@@ -11868,4 +11953,80 @@ input_usd_per_m = 0.0
 output_usd_per_m = 0.0
 cache_read_usd_per_m = 0.0
 cache_write_usd_per_m = 0.0
+batch_discount = 0.50
+
+[[models]]
+id = "intfloat/multilingual-e5-small"
+aliases = ["multilingual-e5-small", "microsoft/Multilingual-MiniLM-L12-H384"]
+provider = "huggingface"
+tokenizer = "xlmr_unigram"
+context_window = 512
+max_output_tokens = 512
+verified_accuracy = 100.0
+
+[models.chat_overhead]
+base_tokens = 0
+per_message_tokens = 0
+per_name_tokens = 0
+tool_call_tokens = 0
+tool_result_tokens = 0
+
+[models.tools_overhead]
+activation_tokens = 0
+per_tool_tokens = 0
+per_property_tokens = 0
+enum_item_tokens = 0
+structured_output_base_tokens = 0
+
+[models.vision]
+strategy = "unsupported"
+
+[models.media]
+pdf_tokens_per_page = 1000
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 0.01
+output_usd_per_m = 0.0
+cache_read_usd_per_m = 0.0
+cache_write_usd_per_m = 0.0
+batch_discount = 0.50
+
+[[models]]
+id = "tencent/hunyuan-a13b-instruct"
+aliases = ["hunyuan-a13b-instruct", "tencent/hunyuan-turbos"]
+provider = "tencent"
+tokenizer = "hunyuan_bpe"
+context_window = 262144
+max_output_tokens = 32768
+verified_accuracy = 100.0
+
+[models.chat_overhead]
+base_tokens = 3
+per_message_tokens = 4
+per_name_tokens = 1
+tool_call_tokens = 10
+tool_result_tokens = 5
+
+[models.tools_overhead]
+activation_tokens = 20
+per_tool_tokens = 9
+per_property_tokens = 3
+enum_item_tokens = 2
+structured_output_base_tokens = 12
+
+[models.vision]
+strategy = "unsupported"
+
+[models.media]
+pdf_tokens_per_page = 1000
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 0.14
+output_usd_per_m = 0.57
+cache_read_usd_per_m = 0.035
+cache_write_usd_per_m = 0.14
 batch_discount = 0.50
