@@ -1,6 +1,6 @@
 # ⚡ `anytok`
 
-[![CI](https://github.com/mbathe/anytok/actions/workflows/ci.yml/badge.svg)](https://github.com/mbathe/anytok/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/Rust-SIMD_%2B_Zero--Copy-orange.svg)](./Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](./CONTRIBUTING.md)
 
