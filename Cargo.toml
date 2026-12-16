@@ -3,14 +3,19 @@ resolver = "2"
 members = [
     "crates/anytok-core",
     "crates/anytok-cli",
+    "crates/anytok-py",
+    "crates/anytok-node",
 ]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/mbathe/anytok"
-description = "Ultra-fast pre-flight universal multimodal LLM token counter, context X-Ray, and budget fitter"
+homepage = "https://github.com/mbathe/anytok"
+keywords = ["llm", "tokenizer", "bpe", "mcp", "rag"]
+categories = ["command-line-utilities", "text-processing", "development-tools"]
+description = "Ultra-fast pre-flight universal multimodal LLM & RAG token counter, context X-Ray, MCP server, and budget fitter"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -25,7 +30,6 @@ miniz_oxide = "0.8"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = "symbols"
 
 [profile.bench]

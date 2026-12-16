@@ -1,0 +1,39 @@
+{
+  "name": "anytok",
+  "version": "0.5.0",
+  "description": "Ultra-fast, 100% offline pre-flight LLM & RAG token counter, multimodal context X-Ray, 809-model cost matrix, and AST-safe budget fitter (49 embedded official vocabularies, zero downloads)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mbathe/anytok.git"
+  },
+  "main": "index.js",
+  "module": "index.mjs",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.mjs",
+    "index.d.ts",
+    "*.node"
+  ],
+  "keywords": [
+    "llm",
+    "tokenizer",
+    "tiktoken",
+    "bpe",
+    "mcp",
+    "rag",
+    "openrouter",
+    "ollama"
+  ],
+  "engines": {
+    "node": ">= 16"
+  }
+}

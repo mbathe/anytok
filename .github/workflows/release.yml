@@ -1,0 +1,118 @@
+name: Release Cross-Platform Binaries & SDKs
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.5.0)"
+        required: true
+        default: "v0.5.0"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cli-binaries:
+    name: Build CLI + MCP (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: anytok-linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: anytok-linux-aarch64
+          - os: macos-14
+            target: aarch64-apple-darwin
+            asset: anytok-macos-arm64
+          - os: macos-13
+            target: x86_64-apple-darwin
+            asset: anytok-macos-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: anytok-windows-x86_64.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build standalone CLI & MCP binary
+        run: cargo build --release -p anytok-cli --target ${{ matrix.target }}
+      - name: Stage release binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
+            cp "target/${{ matrix.target }}/release/anytok.exe" "dist/${{ matrix.asset }}"
+          else
+            cp "target/${{ matrix.target }}/release/anytok" "dist/${{ matrix.asset }}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*
+
+  python-wheels:
+    name: Build PyO3 ABI3 Wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-14, macos-13, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          args: --release --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: dist/*.whl
+
+  node-addons:
+    name: Build N-API Node/Bun Addon (${{ matrix.addon }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            lib: libanytok_node.so
+            addon: anytok.linux-x64-gnu.node
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            lib: libanytok_node.so
+            addon: anytok.linux-arm64-gnu.node
+          - os: macos-14
+            target: aarch64-apple-darwin
+            lib: libanytok_node.dylib
+            addon: anytok.darwin-arm64.node
+          - os: macos-13
+            target: x86_64-apple-darwin
+            lib: libanytok_node.dylib
+            addon: anytok.darwin-x64.node
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            lib: anytok_node.dll
+            addon: anytok.win32-x64-msvc.node
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build N-API cdylib
+        run: cargo build --release -p anytok-node --target ${{ matrix.target }}
+      - name: Rename to N-API .node addon
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.lib }}" "dist/${{ matrix.addon }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ matrix.target }}
+          path: dist/*.node

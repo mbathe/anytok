@@ -1,6 +1,12 @@
 /target/
+/dist/
 **/*.rs.bk
 *.anytokbpe
+*.node
+*.whl
+__pycache__/
+*.pyc
+node_modules/
 .DS_Store
 .env
 .env.*

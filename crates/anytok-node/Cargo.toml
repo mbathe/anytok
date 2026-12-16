@@ -1,0 +1,22 @@
+[package]
+name = "anytok-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native N-API Node.js / Bun / TypeScript bindings for anytok"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+anytok-core = { path = "../anytok-core" }
+napi = { version = "2.16", default-features = false, features = ["napi8", "serde-json"] }
+napi-derive = "2.16"
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+napi-build = "2.1"

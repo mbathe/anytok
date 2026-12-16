@@ -1,5 +1,7 @@
 //! `anytok` CLI — Ultra-fast Pre-Flight LLM Token Counter, Multimodal X-Ray,
-//! Agent/MCP Context Auditor, Budget Fitter, Truth Calibration Harness & Benchmark Suite.
+//! Agent/MCP Context Auditor, Budget Fitter, Built-in MCP Server, Truth Calibration Harness & Benchmark Suite.
+
+mod mcp;
 
 use std::env;
 use std::fs;
@@ -10,7 +12,7 @@ use std::time::Instant;
 
 use anytok_core::{
     CompatibilityStatus, CostOptions, FitOptions, FlatRankTable, NormalizedPayload,
-    TokenizerFamily, WarningSeverity,
+    TokenizerFamily, WarningSeverity, audit_directory,
     bpe::{anytok_cache_dir, count_text_with_exact_table, preload_all_exact_tables},
     compare, count, count_text_tokens, fit_json_payload, global_bpe_table, global_registry,
     inspect_image_base64_or_data_uri,
@@ -54,6 +56,7 @@ fn main() {
         "sync" => cmd_sync(rest),
         "bench" => cmd_bench(rest),
         "models" => cmd_models(rest),
+        "mcp" => mcp::run_mcp_stdio_server(),
         _ => Err(format!("Unknown command '{sub}'. Run `anytok --help` for usage.")),
     };
 
@@ -65,7 +68,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        "{BOLD}{CYAN}anytok{RESET} v{} — 100% self-contained pre-flight multimodal LLM token engine (351 models & 25 exact vocabs embedded, 0 downloads)\n\n\
+        "{BOLD}{CYAN}anytok{RESET} v{} — 100% self-contained pre-flight multimodal LLM & RAG token engine (809 models & 49 exact vocabs embedded, 0 downloads)\n\n\
          {BOLD}USAGE:{RESET}\n  \
            anytok <COMMAND> [OPTIONS]\n\n\
          {BOLD}COMMANDS:{RESET}\n  \
@@ -74,6 +77,7 @@ fn print_help() {
            {GREEN}count{RESET}      Fast single-model pre-flight token & cost calculation\n  \
            {GREEN}fit{RESET}        AST-safe budget trimmer (never orphans tool_call / tool_result pairs)\n  \
            {GREEN}audit{RESET}      Scan a repo's CLAUDE.md, AGENTS.md, skills & MCP configs for idle bloat\n  \
+           {GREEN}mcp{RESET}        Start built-in Model Context Protocol (MCP) JSON-RPC 2.0 stdio server\n  \
            {GREEN}calibrate{RESET}  Truth Harness: verify accuracy against live OpenRouter usage stats\n  \
            {GREEN}sync{RESET}       Pre-warm local `mmap` cache from embedded vocabs (or `--online` refresh)\n  \
            {GREEN}bench{RESET}      Run hardware SIMD, Zero-Copy Header & BPE throughput benchmarks\n  \
@@ -83,6 +87,7 @@ fn print_help() {
            anytok compare examples/agent_mcp_multimodal.json\n  \
            anytok fit examples/agent_mcp_multimodal.json --model openai/gpt-4o --max-tokens 4000\n  \
            anytok audit .\n  \
+           anytok mcp\n  \
            anytok bench",
         version()
     );
@@ -611,131 +616,55 @@ fn cmd_fit(args: &[String]) -> Result<(), String> {
 fn cmd_audit(args: &[String]) -> Result<(), String> {
     let flags = parse_flags(args)?;
     let root = PathBuf::from(flags.positional.as_deref().unwrap_or("."));
-    if !root.exists() {
-        return Err(format!("Directory '{}' does not exist", root.display()));
-    }
-
-    let model_id = flags
-        .model
-        .as_deref()
-        .unwrap_or("anthropic/claude-sonnet-4-5");
-    let spec = global_registry()
-        .resolve(model_id)
-        .ok_or_else(|| format!("Unknown model '{model_id}'"))?;
-
     let t0 = Instant::now();
-    let mut discovered: Vec<(String, &'static str, usize)> = Vec::new();
-    scan_agent_files(&root, &root, 0, spec.tokenizer, &mut discovered);
-    discovered.sort_unstable_by(|a, b| b.2.cmp(&a.2));
+    let rep = audit_directory(&root, flags.model.as_deref())?;
     let elapsed = t0.elapsed();
 
-    let total_idle_tokens: usize = discovered.iter().map(|x| x.2).sum();
-    let idle_ratio = total_idle_tokens as f64 / spec.context_window.max(1) as f64;
-    let cost = spec.estimate_cost(total_idle_tokens, CostOptions::default());
-
     if flags.json_out {
-        let out = json!({
-            "directory": root.display().to_string(),
-            "model": spec.id,
-            "total_idle_tokens": total_idle_tokens,
-            "context_window": spec.context_window,
-            "idle_context_pct": idle_ratio * 100.0,
-            "cost_per_turn_usd": cost.total_cost_usd,
-            "files": discovered.iter().map(|(p, k, t)| json!({"path": p, "kind": k, "tokens": t})).collect::<Vec<_>>()
-        });
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap());
         return Ok(());
     }
 
+    let idle_ratio = rep.idle_context_pct / 100.0;
     println!(
         "\n{BOLD}{CYAN}ANYTOK AGENT & MCP CONTEXT AUDIT{RESET}  {DIM}(scanned in {:.2} ms){RESET}",
         elapsed.as_secs_f64() * 1000.0
     );
     println!("{DIM}──────────────────────────────────────────────────────────────────────────{RESET}");
-    println!("  {BOLD}Target Model:{RESET}  {}", spec.id);
+    println!("  {BOLD}Target Model:{RESET}  {}", rep.model);
     println!(
         "  {BOLD}Turn-0 Burn:{RESET}   {} {BOLD}{}{RESET} / {} tokens ({:.2}% burned before 'Hello')",
         render_bar(idle_ratio, 22),
-        format_num(total_idle_tokens),
-        format_num(spec.context_window),
-        idle_ratio * 100.0
+        format_num(rep.total_idle_tokens),
+        format_num(rep.context_window),
+        rep.idle_context_pct
     );
     println!(
         "  {BOLD}Idle Tax:{RESET}      ${:.5} / uncached turn  (${:.2} / 1,000 agent turns)",
-        cost.total_cost_usd,
-        cost.total_cost_usd * 1000.0
+        rep.cost_per_turn_usd,
+        rep.cost_per_turn_usd * 1000.0
     );
     println!("{DIM}──────────────────────────────────────────────────────────────────────────{RESET}");
 
-    if discovered.is_empty() {
+    if rep.files.is_empty() {
         println!(
             "  {DIM}No CLAUDE.md, AGENTS.md, SKILL.md, .cursorrules, or mcp.json files found in '{}'.{RESET}\n",
             root.display()
         );
     } else {
-        for (rel_path, kind, tok) in discovered.iter().take(20) {
-            let pct = (*tok as f64 / total_idle_tokens.max(1) as f64) * 100.0;
+        for f in rep.files.iter().take(20) {
+            let pct = (f.tokens as f64 / rep.total_idle_tokens.max(1) as f64) * 100.0;
             println!(
                 "  {:<12} {:<40} {:>8} tok ({:>4.1}%)",
-                format!("[{kind}]"),
-                truncate_str(rel_path, 40),
-                format_num(*tok),
+                format!("[{}]", f.kind),
+                truncate_str(&f.path, 40),
+                format_num(f.tokens),
                 pct
             );
         }
         println!();
     }
     Ok(())
-}
-
-fn scan_agent_files(
-    root: &Path,
-    dir: &Path,
-    depth: usize,
-    fam: TokenizerFamily,
-    out: &mut Vec<(String, &'static str, usize)>,
-) {
-    if depth > 4 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if matches!(name, "target" | "node_modules" | ".git" | "dist" | "__pycache__") {
-            continue;
-        }
-        if path.is_dir() {
-            scan_agent_files(root, &path, depth + 1, fam, out);
-            continue;
-        }
-
-        let kind = match name {
-            "CLAUDE.md" | "AGENTS.md" | "GEMINI.md" | ".cursorrules" | "copilot-instructions.md" => {
-                Some("agent-rules")
-            }
-            "SKILL.md" => Some("skill"),
-            "mcp.json" | ".mcp.json" | "claude_desktop_config.json" => Some("mcp-config"),
-            _ if name.ends_with(".mdc") => Some("cursor-rule"),
-            _ => None,
-        };
-
-        if let Some(k) = kind
-            && let Ok(text) = fs::read_to_string(&path)
-        {
-            let tok = count_text_tokens(&text, fam);
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            out.push((rel, k, tok));
-        }
-    }
 }
 
 // ============================================================================

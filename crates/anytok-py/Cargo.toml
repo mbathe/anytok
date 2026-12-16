@@ -1,0 +1,18 @@
+[package]
+name = "anytok-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native PyO3 Python bindings for anytok (GIL-free SIMD + zero-copy mmap LLM & RAG token engine)"
+publish = false
+
+[lib]
+name = "_anytok"
+crate-type = ["cdylib"]
+
+[dependencies]
+anytok-core = { path = "../anytok-core" }
+pyo3 = { version = "0.24", features = ["extension-module", "abi3-py38"] }
+rayon.workspace = true
+serde_json.workspace = true

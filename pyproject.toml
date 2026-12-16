@@ -1,0 +1,32 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "anytok"
+version = "0.5.0"
+description = "Ultra-fast, 100% offline pre-flight LLM & RAG token counter, multimodal X-Ray, 809-model cost matrix, and AST-safe budget fitter in Rust (49 embedded official vocabularies, zero downloads)"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+keywords = ["llm", "tokenizer", "tiktoken", "bpe", "mcp", "rag", "openrouter", "ollama"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Homepage = "https://github.com/mbathe/anytok"
+Repository = "https://github.com/mbathe/anytok"
+
+[tool.maturin]
+manifest-path = "crates/anytok-py/Cargo.toml"
+python-source = "python"
+module-name = "anytok._anytok"
+bindings = "pyo3"
+strip = true

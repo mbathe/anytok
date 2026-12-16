@@ -1,6 +1,7 @@
 //! `anytok-core` — Ultra-fast local pre-flight LLM token counter, multimodal X-Ray,
 //! multi-model cost comparator, and AST-safe context budget fitter.
 
+pub mod audit;
 pub mod bpe;
 pub mod engine;
 pub mod multimodal;
@@ -8,6 +9,7 @@ pub mod payload;
 pub mod simd;
 pub mod specs;
 
+pub use audit::{AuditFileEntry, AuditReport, audit_directory};
 pub use bpe::{FlatRankTable, TokenizerFamily, count_text_tokens, global_bpe_table};
 pub use engine::{
     AttachmentXrayEntry, CompatibilityStatus, CountResult, FitOptions, FitReport,

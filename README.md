@@ -22,6 +22,8 @@
 4. **1 Payload → 20 Flagship or All 809 Models Matrix (`anytok compare [--all]`)** — Compares exact model-specific multimodal token counts, context window %, and cached/uncached costs across providers in microseconds.
 5. **Coding Agent & MCP Context Auditor (`anytok audit`)** — Scans any repository (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules`, `SKILL.md`, `mcp.json`) to measure how much of your context window is burned on **Turn 0 before typing "Hello"**.
 6. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` without ever orphaning a `tool_call` / `tool_result` pair (zero HTTP 400 errors).
+7. **Native Python (`PyO3` ABI3) & Node.js / Bun / TypeScript (`N-API`) SDKs** — Releases the Python GIL (`0.68 ms` vs `tiktoken` `46.0 ms` on 1 MB in Python — **67.6x faster**!) and runs natively in Node.js (`0.99 ms` / MB) and Bun (`0.48 ms` / MB) with full TypeScript `.d.ts` and PEP 561 `.pyi` typings plus multi-core `rayon` batch counting (`count_batch` / `countBatch`).
+8. **Built-in Model Context Protocol Server (`anytok mcp`)** — Zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit` directly to Claude Code, Claude Desktop, Cursor, Windsurf, Zed, Cline, and Antigravity.
 
 ---
 
@@ -129,22 +131,24 @@ Every row below was tested directly against its **official upstream reference li
 
 ---
 
-## Quick Start (CLI)
+## Quick Start (CLI, Python, Node.js/Bun & MCP Server)
+
+### 1. CLI
 
 ```bash
 git clone https://github.com/mbathe/anytok.git
 cd anytok
-cargo build --release
+cargo build --release -p anytok-cli
 
 # Ready immediately out of the box — ZERO downloads or setup needed!
-# 1. Raw exact token count on any of the 351 built-in models (or pass --tokenizer-file path/to/tokenizer.json)
-./target/release/anytok count --raw src/main.rs --model z-ai/glm-5.4
-./target/release/anytok count --raw src/main.rs --tokenizer-file /path/to/custom/tokenizer.json
+# 1. Raw exact token count on any of the 809 built-in models (or pass --tokenizer-file path/to/tokenizer.json)
+./target/release/anytok count --raw crates/anytok-cli/src/main.rs --model z-ai/glm-5.4
+./target/release/anytok count --raw crates/anytok-cli/src/main.rs --tokenizer-file /path/to/custom/tokenizer.json
 
 # 2. X-Ray a full multimodal + MCP agent request
 ./target/release/anytok xray examples/agent_mcp_multimodal.json
 
-# 3. Compare 1 payload across flagship models (or --all across all 351 models!)
+# 3. Compare 1 payload across flagship models (or --all across all 809 models!)
 ./target/release/anytok compare examples/agent_mcp_multimodal.json
 ./target/release/anytok compare examples/agent_mcp_multimodal.json --all
 
@@ -156,6 +160,61 @@ cargo build --release
 
 # 6. Run hardware SIMD + mmap + BPE benchmarks on your CPU
 ./target/release/anytok bench
+```
+
+### 2. Python SDK (`PyO3` ABI3 — Python 3.8 to 3.14, GIL-Free)
+
+```bash
+# Install prebuilt Linux x86_64 ABI3 wheel directly from GitHub Releases (or build locally via `maturin develop --release`)
+pip install https://github.com/mbathe/anytok/releases/download/v0.5.0/anytok-0.5.0-cp38-abi3-manylinux_2_34_x86_64.whl
+```
+
+```python
+import anytok
+
+# 67.6x faster than tiktoken in Python (0.68 ms vs 46.0 ms on 1 MB), zero runtime downloads!
+tokens = anytok.count_raw("pub fn main() {}", model="deepseek/deepseek-v4-pro")
+
+# Multi-core Rayon parallel batch counting (GIL released!)
+batch_counts = anytok.count_batch(["chunk 1", "chunk 2"], model="BAAI/bge-m3")
+
+# Full multimodal + MCP Prompt X-Ray, cost comparison, repo audit & AST-safe fitting
+report = anytok.xray(payload_dict, model="anthropic/claude-sonnet-4-5")
+matrix = anytok.compare(payload_dict, output_tokens=500)
+fitted = anytok.fit(payload_dict, model="openai/gpt-4o", max_input_tokens=4000)
+audit = anytok.audit(".")
+```
+
+### 3. Node.js, Bun & TypeScript SDK (`N-API`)
+
+```bash
+# Install directly from GitHub Releases (includes native N-API addon + TypeScript .d.ts)
+npm install https://github.com/mbathe/anytok/releases/download/v0.5.0/anytok-0.5.0.tgz
+```
+
+```ts
+import { countRaw, countBatch, xray, compare, fit, audit } from "anytok";
+
+const tokens = countRaw("pub fn main() {}", "qwen/qwen4-max");
+const batch = countBatch(["doc 1", "doc 2"], "BAAI/bge-m3");
+const report = xray(payload, { model: "anthropic/claude-sonnet-4-5" });
+const matrix = compare(payload, { outputTokens: 500 });
+const trimmed = fit(payload, { model: "openai/gpt-4o", maxInputTokens: 4000 });
+```
+
+### 4. Built-in MCP Server (`anytok mcp`)
+
+Add `anytok` to `.mcp.json`, `claude_desktop_config.json`, Cursor, or Windsurf to give your coding agent `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit`:
+
+```json
+{
+  "mcpServers": {
+    "anytok": {
+      "command": "anytok",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 ## Contributing
