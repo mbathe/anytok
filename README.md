@@ -24,6 +24,7 @@
 6. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` without ever orphaning a `tool_call` / `tool_result` pair (zero HTTP 400 errors).
 7. **Native Python (`PyO3` ABI3) & Node.js / Bun / TypeScript (`N-API`) SDKs** — Releases the Python GIL (`0.68 ms` vs `tiktoken` `46.0 ms` on 1 MB in Python — **67.6x faster**!) and runs natively in Node.js (`0.99 ms` / MB) and Bun (`0.48 ms` / MB) with full TypeScript `.d.ts` and PEP 561 `.pyi` typings plus multi-core `rayon` batch counting (`count_batch` / `countBatch`).
 8. **Built-in Model Context Protocol Server (`anytok mcp`)** — Zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit` directly to Claude Code, Claude Desktop, Cursor, Windsurf, Zed, Cline, and Antigravity.
+9. **Zero-Alloc Go SDK (`CGO` + Pure-Go `CGO_ENABLED=0`), C/C++ FFI (`libanytok` + `anytok.h`) & Microservice Daemon (`anytok serve`)** — Counts 4 KB prompts in **`8.7 µs` (`0 B/op`, `0 allocs/op`)** and 1 MB in **`0.48 ms` (`2.18 GB/s`)** in-process inside Go servers via `unsafe.StringData`, or **`79.8 µs`** over Unix Domain Socket / HTTP Keep-Alive via `anytok serve` for static `CGO_ENABLED=0` Kubernetes containers.
 
 ---
 
@@ -131,7 +132,7 @@ Every row below was tested directly against its **official upstream reference li
 
 ---
 
-## Quick Start (CLI, Python, Node.js/Bun & MCP Server)
+## Quick Start (CLI, Go, Python, Node.js/Bun, HTTP Sidecar & MCP Server)
 
 ### 1. CLI
 
@@ -166,7 +167,7 @@ cargo build --release -p anytok-cli
 
 ```bash
 # Install prebuilt Linux x86_64 ABI3 wheel directly from GitHub Releases (or build locally via `maturin develop --release`)
-pip install https://github.com/mbathe/anytok/releases/download/v0.5.0/anytok-0.5.0-cp38-abi3-manylinux_2_34_x86_64.whl
+pip install https://github.com/mbathe/anytok/releases/download/v0.6.0/anytok-0.6.0-cp38-abi3-manylinux_2_34_x86_64.whl
 ```
 
 ```python
@@ -189,7 +190,7 @@ audit = anytok.audit(".")
 
 ```bash
 # Install directly from GitHub Releases (includes native N-API addon + TypeScript .d.ts)
-npm install https://github.com/mbathe/anytok/releases/download/v0.5.0/anytok-0.5.0.tgz
+npm install https://github.com/mbathe/anytok/releases/download/v0.6.0/anytok-0.6.0.tgz
 ```
 
 ```ts
@@ -202,7 +203,45 @@ const matrix = compare(payload, { outputTokens: 500 });
 const trimmed = fit(payload, { model: "openai/gpt-4o", maxInputTokens: 4000 });
 ```
 
-### 4. Built-in MCP Server (`anytok mcp`)
+### 4. Go SDK (`sdks/go` — Zero-Alloc CGO & `CGO_ENABLED=0` Unix-Socket / HTTP Client)
+
+#### Option A: In-Process Zero-Copy Native CGO (`8.7 µs` / 4 KB, `0.48 ms` / 1 MB, `0 B/op`, `0 allocs/op`)
+
+Link against `libanytok.so` / `libanytok.a` (`cargo build --release -p anytok-ffi` or download `libanytok-linux-x86_64.so` + `anytok.h` from GitHub Releases):
+
+```go
+package main
+
+import (
+	"fmt"
+	anytok "github.com/mbathe/anytok/sdks/go"
+)
+
+func main() {
+	// Zero C.CString heap allocation — borrows Go string memory directly via unsafe.StringData!
+	tokens, _ := anytok.CountRaw("pub fn main() {}", "deepseek/deepseek-v4-pro")
+	batch, _ := anytok.CountBatch([]string{"doc 1", "doc 2"}, "BAAI/bge-m3")
+	res, _ := anytok.Count(payloadJSON, anytok.CountOptions{Model: "openai/gpt-5.4", OutputTokens: 500})
+	fmt.Println(tokens, batch, res.InputTokens, res.Cost.TotalCostUSD)
+}
+```
+
+#### Option B: Pure-Go (`CGO_ENABLED=0`) Sidecar Client + `anytok serve` (`79.8 µs` over Unix Socket)
+
+ Ideal for static `FROM scratch` / `distroless` Go Docker containers and Kubernetes pods:
+
+```bash
+# Start persistent HTTP/1.1 Keep-Alive daemon on TCP or Unix Domain Socket (13.7 MB RSS)
+anytok serve --unix /var/run/anytok.sock
+# or: anytok serve --listen 127.0.0.1:8787
+```
+
+```go
+c := client.NewUnixClient("/var/run/anytok.sock") // or client.NewHTTPClient("http://127.0.0.1:8787")
+res, err := c.CountRaw(ctx, "Hello from a CGO_ENABLED=0 Go gateway!", "qwen/qwen4-max")
+```
+
+### 5. Built-in MCP Server (`anytok mcp`)
 
 Add `anytok` to `.mcp.json`, `claude_desktop_config.json`, Cursor, or Windsurf to give your coding agent `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit`:
 

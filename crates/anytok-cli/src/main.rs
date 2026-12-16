@@ -2,6 +2,7 @@
 //! Agent/MCP Context Auditor, Budget Fitter, Built-in MCP Server, Truth Calibration Harness & Benchmark Suite.
 
 mod mcp;
+mod serve;
 
 use std::env;
 use std::fs;
@@ -57,6 +58,7 @@ fn main() {
         "bench" => cmd_bench(rest),
         "models" => cmd_models(rest),
         "mcp" => mcp::run_mcp_stdio_server(),
+        "serve" => serve::cmd_serve(rest),
         _ => Err(format!("Unknown command '{sub}'. Run `anytok --help` for usage.")),
     };
 
@@ -77,6 +79,7 @@ fn print_help() {
            {GREEN}count{RESET}      Fast single-model pre-flight token & cost calculation\n  \
            {GREEN}fit{RESET}        AST-safe budget trimmer (never orphans tool_call / tool_result pairs)\n  \
            {GREEN}audit{RESET}      Scan a repo's CLAUDE.md, AGENTS.md, skills & MCP configs for idle bloat\n  \
+           {GREEN}serve{RESET}      Start HTTP/1.1 Keep-Alive or Unix-socket microservice daemon (Go/K8s)\n  \
            {GREEN}mcp{RESET}        Start built-in Model Context Protocol (MCP) JSON-RPC 2.0 stdio server\n  \
            {GREEN}calibrate{RESET}  Truth Harness: verify accuracy against live OpenRouter usage stats\n  \
            {GREEN}sync{RESET}       Pre-warm local `mmap` cache from embedded vocabs (or `--online` refresh)\n  \

@@ -1,0 +1,352 @@
+//! Zero-copy C-ABI FFI (`libanytok.so` / `libanytok.a`) for Go (CGO), C/C++, Zig, .NET, Java, and PHP.
+
+use std::ffi::{CString, c_char};
+use std::path::Path;
+use std::slice;
+use std::str;
+
+use anytok_core::{
+    CostOptions, FitOptions, NormalizedPayload, audit_directory,
+    bpe::{count_text_tokens, preload_all_exact_tables},
+    compare, count, fit_json_payload, global_registry, xray,
+};
+use rayon::prelude::*;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+static VERSION_CSTR: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
+
+#[inline]
+unsafe fn slice_to_str<'a>(ptr: *const u8, len: usize) -> Result<&'a str, String> {
+    if len == 0 {
+        return Ok("");
+    }
+    if ptr.is_null() {
+        return Err("Null pointer with non-zero length".to_string());
+    }
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+    str::from_utf8(bytes).map_err(|e| format!("Invalid UTF-8 input: {e}"))
+}
+
+#[inline]
+unsafe fn opt_slice_to_str<'a>(ptr: *const u8, len: usize) -> Result<Option<&'a str>, String> {
+    if ptr.is_null() || len == 0 {
+        return Ok(None);
+    }
+    let s = unsafe { slice_to_str(ptr, len) }?;
+    Ok(Some(s))
+}
+
+fn into_c_json<T: Serialize>(res: Result<T, String>, out_len: *mut usize) -> *mut c_char {
+    let json_str = match res {
+        Ok(val) => serde_json::to_string(&json!({ "ok": true, "data": val }))
+            .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"{e}\"}}")),
+        Err(err) => serde_json::to_string(&json!({ "ok": false, "error": err }))
+            .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"serialization failed\"}".to_string()),
+    };
+    let clean = json_str.replace('\0', "");
+    if !out_len.is_null() {
+        unsafe {
+            *out_len = clean.len();
+        }
+    }
+    match CString::new(clean) {
+        Ok(cs) => cs.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+fn parse_payload_str(raw: &str) -> NormalizedPayload {
+    if let Ok(v) = serde_json::from_str::<Value>(raw)
+        && v.is_object()
+    {
+        return NormalizedPayload::from_json_value(&v);
+    }
+    NormalizedPayload::from_plain_text(raw.to_owned())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn anytok_version() -> *const c_char {
+    VERSION_CSTR.as_ptr() as *const c_char
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn anytok_sync() {
+    preload_all_exact_tables();
+}
+
+/// Zero-copy raw text token count directly on caller memory (`0` `C.CString` allocations in Go!).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_count_raw_slice(
+    text_ptr: *const u8,
+    text_len: usize,
+    model_ptr: *const u8,
+    model_len: usize,
+) -> i64 {
+    let Ok(text) = (unsafe { slice_to_str(text_ptr, text_len) }) else {
+        return -1;
+    };
+    let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
+        return -1;
+    };
+    let model_id = model_opt.unwrap_or("openai/gpt-4o");
+    let Some(spec) = global_registry().resolve(model_id) else {
+        return -1;
+    };
+    count_text_tokens(text, spec.tokenizer) as i64
+}
+
+/// Multi-core `rayon` parallel batch count across `num_items` caller slices in a single FFI crossing!
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_count_batch_slices(
+    text_ptrs: *const *const u8,
+    text_lens: *const usize,
+    num_items: usize,
+    model_ptr: *const u8,
+    model_len: usize,
+    out_counts: *mut u64,
+) -> i32 {
+    if num_items == 0 {
+        return 0;
+    }
+    if text_ptrs.is_null() || text_lens.is_null() || out_counts.is_null() {
+        return -1;
+    }
+    let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
+        return -1;
+    };
+    let model_id = model_opt.unwrap_or("openai/gpt-4o");
+    let Some(spec) = global_registry().resolve(model_id) else {
+        return -1;
+    };
+    let fam = spec.tokenizer;
+
+    let ptrs = unsafe { slice::from_raw_parts(text_ptrs, num_items) };
+    let lens = unsafe { slice::from_raw_parts(text_lens, num_items) };
+    let mut slices = Vec::with_capacity(num_items);
+    for i in 0..num_items {
+        let Ok(s) = (unsafe { slice_to_str(ptrs[i], lens[i]) }) else {
+            return -1;
+        };
+        slices.push(s);
+    }
+
+    let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
+    out.par_iter_mut()
+        .zip(slices.par_iter())
+        .for_each(|(dst, s)| {
+            *dst = count_text_tokens(s, fam) as u64;
+        });
+    0
+}
+
+/// Go CGO `cgocheck`-safe packed multi-core `rayon` batch counter (`0` nested pointers!).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_count_batch_packed(
+    blob_ptr: *const u8,
+    offsets_ptr: *const usize,
+    num_items: usize,
+    model_ptr: *const u8,
+    model_len: usize,
+    out_counts: *mut u64,
+) -> i32 {
+    if num_items == 0 {
+        return 0;
+    }
+    if offsets_ptr.is_null() || out_counts.is_null() {
+        return -1;
+    }
+    let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
+        return -1;
+    };
+    let model_id = model_opt.unwrap_or("openai/gpt-4o");
+    let Some(spec) = global_registry().resolve(model_id) else {
+        return -1;
+    };
+    let fam = spec.tokenizer;
+
+    let offsets = unsafe { slice::from_raw_parts(offsets_ptr, num_items + 1) };
+    let total_bytes = offsets[num_items];
+    if total_bytes > 0 && blob_ptr.is_null() {
+        return -1;
+    }
+    let blob = if total_bytes == 0 {
+        &[][..]
+    } else {
+        unsafe { slice::from_raw_parts(blob_ptr, total_bytes) }
+    };
+
+    let mut slices = Vec::with_capacity(num_items);
+    for i in 0..num_items {
+        let s_off = offsets[i];
+        let e_off = offsets[i + 1];
+        if e_off < s_off || e_off > blob.len() {
+            return -1;
+        }
+        let Ok(s) = str::from_utf8(&blob[s_off..e_off]) else {
+            return -1;
+        };
+        slices.push(s);
+    }
+
+    let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
+    out.par_iter_mut()
+        .zip(slices.par_iter())
+        .for_each(|(dst, s)| {
+            *dst = count_text_tokens(s, fam) as u64;
+        });
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_count_json(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    model_ptr: *const u8,
+    model_len: usize,
+    output_tokens: usize,
+    batch_mode: i32,
+    out_len: *mut usize,
+) -> *mut c_char {
+    let run = || {
+        let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
+        let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?;
+        let norm = parse_payload_str(raw);
+        count(
+            &norm,
+            model,
+            CostOptions {
+                expected_output_tokens: output_tokens,
+                batch_mode: batch_mode != 0,
+                ..CostOptions::default()
+            },
+        )
+    };
+    into_c_json(run(), out_len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_xray_json(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    model_ptr: *const u8,
+    model_len: usize,
+    output_tokens: usize,
+    out_len: *mut usize,
+) -> *mut c_char {
+    let run = || {
+        let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
+        let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?;
+        let norm = parse_payload_str(raw);
+        xray(
+            &norm,
+            model,
+            CostOptions {
+                expected_output_tokens: output_tokens,
+                ..CostOptions::default()
+            },
+        )
+    };
+    into_c_json(run(), out_len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_compare_json(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    all_models: i32,
+    output_tokens: usize,
+    out_len: *mut usize,
+) -> *mut c_char {
+    let run = || -> Result<_, String> {
+        let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
+        let norm = parse_payload_str(raw);
+        let explicit: Option<Vec<String>> = if all_models != 0 {
+            Some(
+                global_registry()
+                    .all_models()
+                    .iter()
+                    .map(|m| m.id.clone())
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        Ok(compare(
+            &norm,
+            explicit.as_deref(),
+            CostOptions {
+                expected_output_tokens: output_tokens,
+                ..CostOptions::default()
+            },
+        ))
+    };
+    into_c_json(run(), out_len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_audit_json(
+    dir_ptr: *const u8,
+    dir_len: usize,
+    model_ptr: *const u8,
+    model_len: usize,
+    out_len: *mut usize,
+) -> *mut c_char {
+    let run = || {
+        let dir = unsafe { opt_slice_to_str(dir_ptr, dir_len) }?.unwrap_or(".");
+        let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?;
+        audit_directory(Path::new(dir), model)
+    };
+    into_c_json(run(), out_len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_fit_json(
+    payload_ptr: *const u8,
+    payload_len: usize,
+    model_ptr: *const u8,
+    model_len: usize,
+    max_input_tokens: i64,
+    max_cost_usd: f64,
+    out_len: *mut usize,
+) -> *mut c_char {
+    let run = || {
+        let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
+        let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?.unwrap_or("openai/gpt-4o");
+        let val: Value =
+            serde_json::from_str(raw).map_err(|e| format!("Invalid JSON payload: {e}"))?;
+        fit_json_payload(
+            val,
+            &FitOptions {
+                model: model.to_string(),
+                max_input_tokens: if max_input_tokens > 0 {
+                    Some(max_input_tokens as usize)
+                } else {
+                    None
+                },
+                max_cost_usd: if max_cost_usd > 0.0 {
+                    Some(max_cost_usd)
+                } else {
+                    None
+                },
+                reserve_output_tokens: 0,
+                max_old_tool_result_chars: 1200,
+            },
+        )
+    };
+    into_c_json(run(), out_len)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn anytok_list_models_json(out_len: *mut usize) -> *mut c_char {
+    into_c_json(Ok(global_registry().all_models()), out_len)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        unsafe {
+            let _ = CString::from_raw(ptr);
+        }
+    }
+}

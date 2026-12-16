@@ -1,0 +1,18 @@
+[package]
+name = "anytok-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-copy C-ABI shared and static library for anytok (Go CGO, C/C++, Zig, .NET, Java, Rust FFI)"
+publish = false
+
+[lib]
+name = "anytok"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+anytok-core = { path = "../anytok-core" }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
