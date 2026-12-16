@@ -1,0 +1,16 @@
+[package]
+name = "anytok-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "anytok"
+path = "src/main.rs"
+
+[dependencies]
+anytok-core = { path = "../anytok-core" }
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true

@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-bench:
+    name: Test, Lint & Smoke Bench (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run integration & unit tests
+        run: cargo test --workspace
+
+      - name: Build release binary & run CLI smoke checks
+        run: |
+          cargo build --release
+          ./target/release/anytok models
+          ./target/release/anytok xray examples/agent_mcp_multimodal.json
+          ./target/release/anytok compare examples/agent_mcp_multimodal.json
+          ./target/release/anytok bench

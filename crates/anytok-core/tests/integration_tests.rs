@@ -1,0 +1,217 @@
+use anytok_core::{
+    CompatibilityStatus, CostOptions, FitOptions, ImageDetail, ImageFormat, NormalizedPayload,
+    TokenizerFamily, compare, count, count_text_tokens, fit_json_payload,
+    inspect_image_base64_or_data_uri, inspect_image_bytes, inspect_media_duration_bytes,
+    inspect_pdf_bytes, simd::detect_cache_busters, xray,
+};
+use serde_json::json;
+
+#[test]
+fn test_simd_and_bpe_determinism_and_scaling() {
+    let sample = "pub fn compute_tokens(input: &str) -> usize { /* Vérification UTF-8 🚀 et cache L1 */ 42 }\n";
+    let t_o200k = count_text_tokens(sample, TokenizerFamily::O200kBase);
+    let t_claude = count_text_tokens(sample, TokenizerFamily::ClaudeBpe);
+    let t_gemini = count_text_tokens(sample, TokenizerFamily::GeminiSentencePiece);
+
+    assert!(t_o200k >= 22 && t_o200k <= 34, "unexpected o200k count: {t_o200k}");
+    assert_eq!(count_text_tokens("Hello world!", TokenizerFamily::O200kBase), 3);
+    // Claude's 65k vocab is denser (slightly higher token count) than Gemini's 256k SentencePiece
+    assert!(t_claude >= t_o200k);
+    assert!(t_gemini <= t_claude);
+
+    // Large buffer (> 32 KB) triggers Rayon parallel path and must match linear scaling closely
+    let large = sample.repeat(600); // ~55 KB
+    let t_large = count_text_tokens(&large, TokenizerFamily::O200kBase);
+    assert!(t_large > t_o200k * 500 && t_large < t_o200k * 700);
+}
+
+#[test]
+fn test_zero_copy_png_gif_webp_jpeg_headers() {
+    // 1. PNG 1920x1080
+    let mut png = [0u8; 24];
+    png[0..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    png[8..12].copy_from_slice(&13u32.to_be_bytes());
+    png[12..16].copy_from_slice(b"IHDR");
+    png[16..20].copy_from_slice(&1920u32.to_be_bytes());
+    png[20..24].copy_from_slice(&1080u32.to_be_bytes());
+    let meta_png = inspect_image_bytes(&png).expect("PNG header must parse");
+    assert_eq!(meta_png.width, 1920);
+    assert_eq!(meta_png.height, 1080);
+    assert_eq!(meta_png.format, ImageFormat::Png);
+
+    // 2. GIF 800x600
+    let mut gif = [0u8; 10];
+    gif[0..6].copy_from_slice(b"GIF89a");
+    gif[6..8].copy_from_slice(&800u16.to_le_bytes());
+    gif[8..10].copy_from_slice(&600u16.to_le_bytes());
+    let meta_gif = inspect_image_bytes(&gif).expect("GIF header must parse");
+    assert_eq!((meta_gif.width, meta_gif.height), (800, 600));
+
+    // 3. JPEG with APP0 segment skipped -> SOF0 2560x1440
+    let jpeg = [
+        0xFF, 0xD8, // SOI
+        0xFF, 0xE0, 0x00, 0x06, 0x4A, 0x46, 0x49, 0x46, // APP0 len=6
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x05, 0xA0, 0x0A, 0x00, 0x03, // SOF0: h=1440 (0x05A0), w=2560 (0x0A00)
+    ];
+    let meta_jpg = inspect_image_bytes(&jpeg).expect("JPEG SOF0 must parse");
+    assert_eq!((meta_jpg.width, meta_jpg.height), (2560, 1440));
+    assert_eq!(meta_jpg.format, ImageFormat::Jpeg);
+
+    // 4. Base64 Data-URI 3840x2160 PNG (`iVBORw0KGgoAAAANSUhEUgAADwAAAAhw`)
+    let data_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAADwAAAAhw";
+    let meta_b64 = inspect_image_base64_or_data_uri(data_uri).expect("Data URI PNG must parse");
+    assert_eq!((meta_b64.width, meta_b64.height), (3840, 2160));
+}
+
+#[test]
+fn test_zero_copy_pdf_and_wav_headers() {
+    let fake_pdf = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+                     2 0 obj << /Type /Pages /Count 3 >> endobj\n\
+                     3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n\
+                     4 0 obj << /Type /Page /Parent 2 0 R >> endobj\n\
+                     5 0 obj << /Type /Page /Parent 2 0 R >> endobj\n\
+                     6 0 obj << /Subtype /Image >> endobj\n";
+    let pdf_meta = inspect_pdf_bytes(fake_pdf).expect("PDF must parse");
+    assert_eq!(pdf_meta.page_count, 3); // Must exclude `/Type /Pages`!
+    assert_eq!(pdf_meta.embedded_images, 1);
+
+    // Minimal WAV header: byteRate = 32000 bytes/sec, data chunk = 160000 bytes => 5.0 seconds
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&160036u32.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&[1, 0, 1, 0]); // PCM mono
+    wav.extend_from_slice(&16000u32.to_le_bytes()); // sample rate
+    wav.extend_from_slice(&32000u32.to_le_bytes()); // byte rate
+    wav.extend_from_slice(&[2, 0, 16, 0]);
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&160000u32.to_le_bytes());
+    let dur = inspect_media_duration_bytes(&wav).expect("WAV duration must parse");
+    assert!((dur.duration_secs - 5.0).abs() < 1e-6);
+}
+
+#[test]
+fn test_provider_vision_math_differences_across_models() {
+    // 1920x1080 image in high detail:
+    // - OpenAI GPT-4o: scaled so short side = 768 => 1365x768 => ceil(1365/512)*ceil(768/512) = 3 * 2 = 6 tiles => 85 + 6*170 = 1105 tokens!
+    // - Google Gemini 2.5 Pro: >384px => ceil(1920/768)*ceil(1080/768) = 3 * 2 = 6 tiles * 258 = 1548 tokens!
+    // - Anthropic Claude Sonnet 4.5: scaled by 1.15MP max_pixels cap -> 1430x804 / 750 = 1533 tokens!
+    let reg = anytok_core::global_registry();
+    let gpt4o = reg.resolve("openai/gpt-4o").unwrap();
+    let gemini = reg.resolve("google/gemini-2.5-pro").unwrap();
+    let claude = reg.resolve("anthropic/claude-sonnet-4-5").unwrap();
+
+    let (gpt_tok, _) = gpt4o.vision.count_image_tokens(1920, 1080, ImageDetail::High);
+    let (gem_tok, _) = gemini.vision.count_image_tokens(1920, 1080, ImageDetail::High);
+    let (cla_tok, _) = claude.vision.count_image_tokens(1920, 1080, ImageDetail::High);
+
+    assert_eq!(gpt_tok, 1105, "OpenAI GPT-4o 1920x1080 high detail is exactly 1105 tokens");
+    assert_eq!(gem_tok, 1548, "Gemini 1920x1080 is 6 * 258 = 1548 tokens");
+    assert_eq!(cla_tok, 1533, "Claude 1920x1080 -> 1.15MP cap (1430x804) / 750 = 1533 tokens");
+}
+
+#[test]
+fn test_xray_cache_buster_and_compare_matrix() {
+    let sys = "System active at 2026-12-16T06:25:59Z with request f47ac10b-58cc-4372-a567-0e02b2c3d479";
+    let busters = detect_cache_busters(sys);
+    assert_eq!(busters.len(), 2, "Must detect both ISO timestamp and UUIDv4");
+
+    let payload_json = json!({
+        "model": "anthropic/claude-sonnet-4-5",
+        "system": sys,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Analyze this frame"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAADwAAAAhc"}}
+                ]
+            }
+        ]
+    });
+
+    let norm = NormalizedPayload::from_json_value(&payload_json);
+    let report = xray(&norm, None, CostOptions::default()).unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.code == "CACHE_BUSTER_IN_SYSTEM")
+    );
+    assert!(report.breakdown.image_tokens > 0);
+
+    let matrix = compare(&norm, None, CostOptions::default());
+    assert!(matrix.len() >= 10);
+    // Text-only DeepSeek R1 must be flagged as UnsupportedModality when an image is present!
+    let ds = matrix
+        .iter()
+        .find(|r| r.model_id == "deepseek/deepseek-r1")
+        .unwrap();
+    assert_eq!(ds.status, CompatibilityStatus::UnsupportedModality);
+}
+
+#[test]
+fn test_ast_safe_fit_never_orphans_tool_calls() {
+    let big_tool_output = "LOG_ENTRY: database connection pool metrics ok\n".repeat(400);
+    let req = json!({
+        "model": "openai/gpt-4o",
+        "messages": [
+            {"role": "system", "content": "You are a helpful SRE agent."},
+            {"role": "user", "content": "Check server logs from morning"},
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "get_logs", "arguments": "{}"}}
+                ]
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": big_tool_output},
+            {"role": "assistant", "content": "Morning logs were healthy."},
+            {"role": "user", "content": "Now summarize the current alert."}
+        ]
+    });
+
+    let orig_count = count(
+        &NormalizedPayload::from_json_value(&req),
+        Some("openai/gpt-4o"),
+        CostOptions::default(),
+    )
+    .unwrap()
+    .input_tokens;
+    assert!(orig_count > 1500);
+
+    // Force tight 120-token budget so `fit()` must both truncate tool output AND drop the older tool turn atomically!
+    let fit_res = fit_json_payload(
+        req,
+        &FitOptions {
+            model: "openai/gpt-4o".to_string(),
+            max_input_tokens: Some(120),
+            max_cost_usd: None,
+            reserve_output_tokens: 0,
+            max_old_tool_result_chars: 200,
+        },
+    )
+    .unwrap();
+
+    assert!(fit_res.fits_budget);
+    assert!(fit_res.final_tokens <= 120);
+
+    // Verify zero orphaned `role: "tool"` messages without a preceding matching `tool_calls`!
+    let msgs = fit_res.payload["messages"].as_array().unwrap();
+    let mut active_call_ids = std::collections::HashSet::new();
+    for m in msgs {
+        if let Some(tcs) = m.get("tool_calls").and_then(|v| v.as_array()) {
+            for tc in tcs {
+                active_call_ids.insert(tc["id"].as_str().unwrap().to_string());
+            }
+        }
+        if m["role"].as_str() == Some("tool") {
+            let id = m["tool_call_id"].as_str().unwrap();
+            assert!(
+                active_call_ids.contains(id),
+                "Orphaned tool message detected for {id}!"
+            );
+        }
+    }
+}

@@ -1,0 +1,105 @@
+{
+  "model": "anthropic/claude-sonnet-4-5",
+  "system": "You are an autonomous Principal Software Engineer. Current timestamp: 2026-12-16T06:25:59Z. Always inspect screenshots and run repository tools carefully.",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "mcp__github__create_pull_request",
+        "description": "Create a new pull request on GitHub with reviewers, labels, milestone, draft status, and markdown body.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "owner": { "type": "string", "description": "GitHub organization or username" },
+            "repo": { "type": "string", "description": "Repository name" },
+            "title": { "type": "string", "description": "Pull request title" },
+            "body": { "type": "string", "description": "Markdown description of changes and test plan" },
+            "head": { "type": "string", "description": "Name of the branch where your changes are implemented" },
+            "base": { "type": "string", "description": "Name of the branch you want the changes pulled into" },
+            "draft": { "type": "boolean", "description": "Whether to create as a draft pull request" },
+            "merge_method": { "type": "string", "enum": ["merge", "squash", "rebase"] }
+          },
+          "required": ["owner", "repo", "title", "head", "base"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "mcp__postgres__execute_readonly_query",
+        "description": "Execute a read-only SQL query against the staging PostgreSQL database with row limit and timeout.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sql": { "type": "string", "description": "Parameterized SELECT SQL statement" },
+            "timeout_ms": { "type": "integer", "description": "Statement timeout in milliseconds" },
+            "max_rows": { "type": "integer", "description": "Maximum rows returned" }
+          },
+          "required": ["sql"]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "mcp__filesystem__read_file",
+        "description": "Read a UTF-8 file from the active workspace.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": { "type": "string", "description": "Workspace-relative file path" },
+            "start_line": { "type": "integer" },
+            "end_line": { "type": "integer" }
+          },
+          "required": ["path"]
+        }
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": "Check why the checkout dashboard latency spiked and compare it with our architecture PDF."
+    },
+    {
+      "role": "assistant",
+      "content": "Let me query `pg_stat_statements` first.",
+      "tool_calls": [
+        {
+          "id": "call_pg_01",
+          "type": "function",
+          "function": {
+            "name": "mcp__postgres__execute_readonly_query",
+            "arguments": "{\"sql\":\"SELECT query, mean_exec_time, calls FROM pg_stat_statements ORDER BY mean_exec_time DESC LIMIT 20;\",\"max_rows\":20}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_pg_01",
+      "content": "row 1: SELECT * FROM orders JOIN order_items ON orders.id = order_items.order_id WHERE tenant_id = $1 (mean_exec_time: 1428.4ms, calls: 89412, missing composite index on tenant_id, created_at) | row 2: SELECT count(*) FROM audit_logs WHERE created_at > now() - interval '7 days' (mean_exec_time: 812.1ms, calls: 12040)"
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Here is a 4K Grafana screenshot (data URI header) and the 12-page capacity PDF. Propose the exact index migration."
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAADwAAAAhw",
+            "detail": "high"
+          }
+        },
+        {
+          "type": "document",
+          "title": "db_capacity_plan_2026.pdf",
+          "pages": 12
+        }
+      ]
+    }
+  ]
+}

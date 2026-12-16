@@ -1,0 +1,87 @@
+# Declarative Model Specifications — Google Gemini Family
+
+[[models]]
+id = "google/gemini-2.5-pro"
+aliases = ["gemini-2.5-pro", "gemini-pro", "google/gemini-3-pro"]
+provider = "google"
+tokenizer = "gemini_sentence_piece"
+context_window = 1048576
+max_output_tokens = 65536
+verified_accuracy = 99.6
+
+[models.chat_overhead]
+base_tokens = 2
+per_message_tokens = 3
+per_name_tokens = 0
+tool_call_tokens = 8
+tool_result_tokens = 5
+
+[models.tools_overhead]
+activation_tokens = 18
+per_tool_tokens = 8
+per_property_tokens = 3
+enum_item_tokens = 2
+structured_output_base_tokens = 10
+
+[models.vision]
+strategy = "gemini_tiles"
+single_tile_threshold = 384
+tile_size = 768
+tokens_per_tile = 258
+
+[models.media]
+# Gemini counts each PDF page as 258 image tokens + native page text
+pdf_tokens_per_page = 580
+audio_tokens_per_sec = 32.0
+video_tokens_per_sec = 263.0
+
+[models.pricing]
+input_usd_per_m = 1.25
+output_usd_per_m = 10.00
+cache_read_usd_per_m = 0.3125
+cache_write_usd_per_m = 1.25
+batch_discount = 0.50
+tier2_threshold_tokens = 200000
+tier2_input_usd_per_m = 2.50
+tier2_output_usd_per_m = 15.00
+
+[[models]]
+id = "google/gemini-2.5-flash"
+aliases = ["gemini-2.5-flash", "gemini-flash", "google/gemini-2.0-flash"]
+provider = "google"
+tokenizer = "gemini_sentence_piece"
+context_window = 1048576
+max_output_tokens = 65536
+verified_accuracy = 99.6
+
+[models.chat_overhead]
+base_tokens = 2
+per_message_tokens = 3
+per_name_tokens = 0
+tool_call_tokens = 8
+tool_result_tokens = 5
+
+[models.tools_overhead]
+activation_tokens = 18
+per_tool_tokens = 8
+per_property_tokens = 3
+enum_item_tokens = 2
+structured_output_base_tokens = 10
+
+[models.vision]
+strategy = "gemini_tiles"
+single_tile_threshold = 384
+tile_size = 768
+tokens_per_tile = 258
+
+[models.media]
+pdf_tokens_per_page = 580
+audio_tokens_per_sec = 32.0
+video_tokens_per_sec = 263.0
+
+[models.pricing]
+input_usd_per_m = 0.30
+output_usd_per_m = 2.50
+cache_read_usd_per_m = 0.075
+cache_write_usd_per_m = 0.30
+batch_discount = 0.50

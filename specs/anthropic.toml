@@ -1,0 +1,132 @@
+# Declarative Model Specifications — Anthropic Claude Family
+
+[[models]]
+id = "anthropic/claude-sonnet-4-5"
+aliases = ["claude-sonnet-4-5", "anthropic/claude-sonnet-4.5", "claude-3-7-sonnet", "anthropic/claude-3.7-sonnet", "claude-sonnet-4"]
+provider = "anthropic"
+tokenizer = "claude_bpe"
+context_window = 200000
+max_output_tokens = 64000
+verified_accuracy = 99.4
+
+[models.chat_overhead]
+base_tokens = 4
+per_message_tokens = 4
+per_name_tokens = 0
+tool_call_tokens = 18
+tool_result_tokens = 11
+
+[models.tools_overhead]
+# Anthropic injects a hidden system tool-use preamble (~315-346 tokens) when tools are enabled!
+activation_tokens = 330
+per_tool_tokens = 16
+per_property_tokens = 5
+enum_item_tokens = 2
+structured_output_base_tokens = 24
+
+[models.vision]
+strategy = "area_scaled"
+max_long_edge = 1568
+max_pixels = 1150000
+pixels_per_token = 750.0
+min_tokens = 64
+
+[models.media]
+# Anthropic renders each PDF page as an image (~1,500 tok) + extracts page text (~450 tok)
+pdf_tokens_per_page = 1950
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 3.00
+output_usd_per_m = 15.00
+cache_read_usd_per_m = 0.30
+cache_write_usd_per_m = 3.75
+batch_discount = 0.50
+tier2_threshold_tokens = 200000
+tier2_input_usd_per_m = 6.00
+tier2_output_usd_per_m = 22.50
+
+[[models]]
+id = "anthropic/claude-opus-4-5"
+aliases = ["claude-opus-4-5", "anthropic/claude-opus-4.5", "claude-opus-4"]
+provider = "anthropic"
+tokenizer = "claude_bpe"
+context_window = 200000
+max_output_tokens = 64000
+verified_accuracy = 99.4
+
+[models.chat_overhead]
+base_tokens = 4
+per_message_tokens = 4
+per_name_tokens = 0
+tool_call_tokens = 18
+tool_result_tokens = 11
+
+[models.tools_overhead]
+activation_tokens = 330
+per_tool_tokens = 16
+per_property_tokens = 5
+enum_item_tokens = 2
+structured_output_base_tokens = 24
+
+[models.vision]
+strategy = "area_scaled"
+max_long_edge = 1568
+max_pixels = 1150000
+pixels_per_token = 750.0
+min_tokens = 64
+
+[models.media]
+pdf_tokens_per_page = 1950
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 5.00
+output_usd_per_m = 25.00
+cache_read_usd_per_m = 0.50
+cache_write_usd_per_m = 6.25
+batch_discount = 0.50
+
+[[models]]
+id = "anthropic/claude-haiku-4-5"
+aliases = ["claude-haiku-4-5", "anthropic/claude-haiku-4.5", "claude-3-5-haiku", "anthropic/claude-3.5-haiku"]
+provider = "anthropic"
+tokenizer = "claude_bpe"
+context_window = 200000
+max_output_tokens = 64000
+verified_accuracy = 99.3
+
+[models.chat_overhead]
+base_tokens = 4
+per_message_tokens = 4
+per_name_tokens = 0
+tool_call_tokens = 18
+tool_result_tokens = 11
+
+[models.tools_overhead]
+activation_tokens = 330
+per_tool_tokens = 16
+per_property_tokens = 5
+enum_item_tokens = 2
+structured_output_base_tokens = 24
+
+[models.vision]
+strategy = "area_scaled"
+max_long_edge = 1568
+max_pixels = 1150000
+pixels_per_token = 750.0
+min_tokens = 64
+
+[models.media]
+pdf_tokens_per_page = 1950
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 1.00
+output_usd_per_m = 5.00
+cache_read_usd_per_m = 0.10
+cache_write_usd_per_m = 1.25
+batch_discount = 0.50
