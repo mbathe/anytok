@@ -6,7 +6,29 @@ package anytok
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../include
-#cgo LDFLAGS: -L${SRCDIR}/../../target/release -lanytok -Wl,-rpath,${SRCDIR}/../../target/release
+#cgo linux LDFLAGS: ${SRCDIR}/../../target/release/libanytok.a -lm -ldl -lpthread
+#cgo darwin LDFLAGS: ${SRCDIR}/../../target/release/libanytok.a -lm -ldl -lpthread
+#cgo windows LDFLAGS: -L${SRCDIR}/../../target/release -lanytok
+
+#cgo nocallback anytok_version
+#cgo nocallback anytok_sync
+#cgo noescape anytok_count_raw_slice
+#cgo nocallback anytok_count_raw_slice
+#cgo noescape anytok_count_batch_packed
+#cgo nocallback anytok_count_batch_packed
+#cgo noescape anytok_count_json
+#cgo nocallback anytok_count_json
+#cgo noescape anytok_xray_json
+#cgo nocallback anytok_xray_json
+#cgo noescape anytok_compare_json
+#cgo nocallback anytok_compare_json
+#cgo noescape anytok_audit_json
+#cgo nocallback anytok_audit_json
+#cgo noescape anytok_fit_json
+#cgo nocallback anytok_fit_json
+#cgo nocallback anytok_list_models_json
+#cgo nocallback anytok_free_string
+
 #include "anytok.h"
 */
 import "C"

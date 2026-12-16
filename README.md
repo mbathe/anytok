@@ -24,7 +24,7 @@
 6. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` without ever orphaning a `tool_call` / `tool_result` pair (zero HTTP 400 errors).
 7. **Native Python (`PyO3` ABI3) & Node.js / Bun / TypeScript (`N-API`) SDKs** — Releases the Python GIL (`0.68 ms` vs `tiktoken` `46.0 ms` on 1 MB in Python — **67.6x faster**!) and runs natively in Node.js (`0.99 ms` / MB) and Bun (`0.48 ms` / MB) with full TypeScript `.d.ts` and PEP 561 `.pyi` typings plus multi-core `rayon` batch counting (`count_batch` / `countBatch`).
 8. **Built-in Model Context Protocol Server (`anytok mcp`)** — Zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit` directly to Claude Code, Claude Desktop, Cursor, Windsurf, Zed, Cline, and Antigravity.
-9. **Zero-Alloc Go SDK (`CGO` + Pure-Go `CGO_ENABLED=0`), C/C++ FFI (`libanytok` + `anytok.h`) & Microservice Daemon (`anytok serve`)** — Counts 4 KB prompts in **`8.7 µs` (`0 B/op`, `0 allocs/op`)** and 1 MB in **`0.48 ms` (`2.18 GB/s`)** in-process inside Go servers via `unsafe.StringData`, or **`79.8 µs`** over Unix Domain Socket / HTTP Keep-Alive via `anytok serve` for static `CGO_ENABLED=0` Kubernetes containers.
+9. **Zero-Alloc Go 1.27.4 SDK (`CGO` Static `libanytok.a` + Pure-Go `CGO_ENABLED=0`), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Statically links `libanytok.a` with Go 1.27 `#cgo noescape` / `#cgo nocallback` intrinsics into a single standalone Go executable (zero `.so` dependencies), counting 4 KB prompts in **`8.67 µs` (`0 B/op`, `0 allocs/op`)** and 1 MB in **`0.442 ms` (`2.37 GB/s`)**, or **`79.8 µs`** over Unix Domain Socket via `anytok serve` for `CGO_ENABLED=0` containers.
 
 ---
 
@@ -203,11 +203,11 @@ const matrix = compare(payload, { outputTokens: 500 });
 const trimmed = fit(payload, { model: "openai/gpt-4o", maxInputTokens: 4000 });
 ```
 
-### 4. Go SDK (`sdks/go` — Zero-Alloc CGO & `CGO_ENABLED=0` Unix-Socket / HTTP Client)
+### 4. Go 1.27.4 SDK (`sdks/go` — Static Zero-Alloc CGO & `CGO_ENABLED=0` Unix-Socket / HTTP Client)
 
-#### Option A: In-Process Zero-Copy Native CGO (`8.7 µs` / 4 KB, `0.48 ms` / 1 MB, `0 B/op`, `0 allocs/op`)
+#### Option A: In-Process Static CGO (`go 1.27.4`, `8.67 µs` / 4 KB, `0.442 ms` / 1 MB = `2.37 GB/s`, `0 B/op`, `0 allocs/op`)
 
-Link against `libanytok.so` / `libanytok.a` (`cargo build --release -p anytok-ffi` or download `libanytok-linux-x86_64.so` + `anytok.h` from GitHub Releases):
+Links `libanytok.a` statically using Go 1.27 `#cgo noescape` & `#cgo nocallback` intrinsics so `go build` produces **one single standalone Go binary** with zero external `libanytok.so` dependency (see `sdks/go/cmd/anytok-go-server`):
 
 ```go
 package main
