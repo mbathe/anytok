@@ -1,22 +1,23 @@
 # anytok
 
 [![Rust](https://img.shields.io/badge/Rust-SIMD_%2B_Zero--Copy_mmap-orange.svg)](./Cargo.toml)
-[![Certification](https://img.shields.io/badge/Certification-294%2F294_Tests_(100.0000%25_Exact)-brightgreen.svg)](#294--294-official-ground-truth-certification-49-repositories-32-vocabularies)
-[![OpenRouter](https://img.shields.io/badge/OpenRouter-473%2F473_Models_(100%25_Covered)-brightgreen.svg)](./docs/OPENROUTER_CATALOG.md)
-[![Models](https://img.shields.io/badge/Models-498_Models_%2F_32_Vocabularies-blue.svg)](./specs/)
+[![Certification](https://img.shields.io/badge/Certification-330%2F330_Tests_(100.0000%25_Exact)-brightgreen.svg)](#330--330-official-ground-truth-certification-55-repositories-38-vocabularies)
+[![OpenRouter](https://img.shields.io/badge/OpenRouter-473%2F473_(100%25)-brightgreen.svg)](./docs/OPENROUTER_CATALOG.md)
+[![Ollama](https://img.shields.io/badge/Ollama-278%2F278_(100%25)-brightgreen.svg)](./docs/OLLAMA_AND_GLOBAL_CATALOG.md)
+[![Models](https://img.shields.io/badge/Models-806_Models_%2F_38_Vocabularies-blue.svg)](./specs/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**Ultra-fast, 100% local, zero-latency pre-flight LLM token counter, multimodal context X-Ray, 498-model cost matrix (100% of OpenRouter), and AST-safe budget fitter in Rust.**
+**Ultra-fast, 100% local, zero-latency pre-flight LLM & RAG token counter, multimodal context X-Ray, 806-model cost matrix (100% of OpenRouter, Ollama, Bedrock, Vertex, Azure & RAG Embeddings), and AST-safe budget fitter in Rust.**
 
 > OpenRouter, `genai-prices`, and `models.dev` tell you what an LLM request cost **after** you send it.  
-> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 32 official BPE, SentencePiece, and SuperBPE vocabularies (4.21 million rules)** and **498 model specifications (including 100% of all 473 live OpenRouter models across 65 providers)**, certified at **100.0000% bit-for-bit parity (`294/294` tests across 49 official repositories with `+0` token error)** at up to **1.16 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
+> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 38 official ByteLevel BPE, SentencePiece, SuperBPE, BERT WordPiece, and XLM-RoBERTa Unigram Viterbi vocabularies (4.89 million rules)** and **806 canonical model specifications + universal multi-cloud/GGUF normalizer**, certified at **100.0000% bit-for-bit parity (`330/330` tests across 55 official repositories with `+0` token error)** at up to **1.40 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
 
 ---
 
 ## Core Capabilities
 
-1. **100% Self-Contained Zero-Download Binary (`~23 MB` standalone)** — Embeds all 32 compressed official vocabularies (`crates/anytok-core/vocabs/*.ezbpe`, 4,213,960 exact BPE/SentencePiece/SuperBPE rules) directly in `.rodata`. Works out of the box on completely air-gapped servers with **zero external downloads**, automatically promoting touched vocabularies into 64-byte aligned POSIX `mmap` tables (`~11.5 µs` subsequent loads).
-2. **498 Models & 100% OpenRouter Catalog Coverage (`473 / 473` models, [`docs/OPENROUTER_CATALOG.md`](./docs/OPENROUTER_CATALOG.md))** — Covers every active OpenRouter model, routing alias (`~openai/...`, `~google/...`, `openrouter/auto`), and modifier (`:batch`, `:free`, `:tee`, `:online`, `:nitro`, `:floor`, `:extended`) across OpenAI (`GPT-4o/4.1/5/6`, `o1/o3/o4`, `GPT-4/3.5`, `gpt-oss`, `GPT-2`), Anthropic (`Claude 3.5/4/4.5/5/5.5`), Google (`Gemini 2.5/3/4`, `Gemma 2/3/4`), DeepSeek (`V4-Pro`, `V4.1-Flash`, `V3.2`, `R1`), Alibaba (`Qwen 2.5/3/3.8/4`), Meta (`Llama 2/3.1/3.3/4`, `Muse`), Mistral (`Large 4`, `Medium 3.5`, `Pixtral`, `Codestral`, `Mistral-7B-v0.3`, `Mixtral`), Moonshot (`Kimi K2/K2.5/K3/K3.1`), Z.ai (`GLM-4.5/4.6/4.7/5.2/5.3/5.4`), Thinking Machines (`Inkling 1 & 2`), Motif (`Motif-3` SuperBPE-220k), Amazon (`Nova`, `Ergo`), Recursive (`Flint`), xAI (`Grok 3/4/4.7`), Cohere (`Command-R/A`), MiniMax (`M1/M3/M4`), Microsoft (`Phi-4`), NVIDIA (`Nemotron`), Perplexity (`Sonar`), Xiaomi (`MiMo`), ByteDance (`Seed/UI-TARS`), Tencent (`Hunyuan/HY4`), InclusionAI (`Ling`), Liquid (`LFM`), Upstage (`Solar`), Baidu (`ERNIE`), IBM (`Granite`), AllenAI (`OLMo`), 01.AI (`Yi`), OpenBMB (`MiniCPM`), HuggingFace (`SmolLM`), TII (`Falcon-3`), BigCode (`StarCoder2`), StepFun, Reka, Reflection, Nous (`Hermes`), and more.
+1. **100% Self-Contained Zero-Download Binary (`~27 MB` standalone)** — Embeds all 38 compressed official vocabularies (`crates/anytok-core/vocabs/*.ezbpe`, 4,894,514 exact BPE, SentencePiece, SuperBPE, WordPiece, and Unigram rules) directly in `.rodata`. Works out of the box on completely air-gapped servers with **zero external downloads**, automatically promoting touched vocabularies into 64-byte aligned POSIX `mmap` tables (`3.6 ms` total to map all 38 vocabularies).
+2. **Universal Global Coverage: 100% OpenRouter (`473/473`), 100% Ollama (`278/278`), 100% Cloud (`828/828`), Hugging Face GGUF & RAG Embeddings** — Natively resolves OpenRouter ([`docs/OPENROUTER_CATALOG.md`](./docs/OPENROUTER_CATALOG.md)), the full Ollama Library ([`docs/OLLAMA_AND_GLOBAL_CATALOG.md`](./docs/OLLAMA_AND_GLOBAL_CATALOG.md)) including size-aware distillations (`deepseek-r1:14b` -> `QwenBpe` vs `deepseek-r1:70b` -> `Llama3Bpe` vs `deepseek-r1:671b` -> `DeepSeekBpe`), AWS Bedrock (`us.anthropic.claude-...-v1:0`, `221/221`), Google Vertex AI (`@default`, `-maas`, `53/53`), Azure AI Foundry (`104/104`), Fireworks AI (`accounts/fireworks/routers/...`), Cloudflare Workers AI (`@cf/...`), community Hugging Face GGUF/AWQ/MLX repositories (`unsloth/Qwen4-35B-A3B-GGUF`), and RAG Embeddings (`BAAI/bge-m3`, `multilingual-e5`, `jina-embeddings-v3`, `bge-small/base/large`, `nomic-embed-text`, `all-MiniLM`, `text-embedding-3-*`, `Qwen3-Embedding`, `gemini-embedding-001`).
 3. **Prompt X-Ray (`anytok xray`)** — Decomposes any OpenAI, Anthropic, or Gemini JSON request into `System`, `MCP / Tools` (ranked heaviest-first), `Images`, `PDFs`, `Audio/Video`, `History`, and `Framing Overhead`, with automatic SIMD lints for **Prompt-Cache Busters** (dynamic ISO timestamps/UUIDs in system prompts) and oversized images.
 4. **1 Payload → 20 Flagship or All 351 Models Matrix (`anytok compare [--all]`)** — Compares exact model-specific multimodal token counts, context window %, and cached/uncached costs across providers in microseconds.
 5. **Coding Agent & MCP Context Auditor (`anytok audit`)** — Scans any repository (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules`, `SKILL.md`, `mcp.json`) to measure how much of your context window is burned on **Turn 0 before typing "Hello"**.
@@ -37,6 +38,8 @@ Measured on an AMD Ryzen 9 8945H (16 threads, AVX2, standalone Fat-LTO binary):
 | **4 KB Chat+Code Prompt (1 thread)** | **`8.73 µs`** | **`136.4M tok/s`** | `pair2_ranks` L2 LUT + stack BPE arena (`0 mallocs`) + 64 KB L1 cache |
 | **1 MB Multilingual Code+FR (~308k tok)** | **`0.511 ms`** | **`2.00 GB/s` · `603M tok/s`** | Lock-free `rayon` chunking + shared `AtomicU64` L2 cache |
 | **1 MB Pure-ASCII Source Code (~312k tok)** | **`0.259 ms`** | **`3.77 GB/s` · `1.16B tok/s`** | Specialized zero-UTF8 ASCII DFA + two-level L1/L2 cache |
+| **1 MB RAG WordPiece (`BGE / Nomic` 30.5k)** | **`0.454 ms`** | **`2.25 GB/s` · `823.8M tok/s`** | Zero-alloc stack greedy `##` matcher + `mmap` + L1/L2 cache |
+| **1 MB RAG Unigram Viterbi (`BGE-M3` 250k)** | **`0.280 ms`** | **`3.65 GB/s` · `1.40B tok/s`** | Fixed-point `u32` stack Viterbi DP + `pair2_ranks` LUT + L1/L2 |
 | **Multimodal + 12-MCP Multi-Model `compare()`** | **`43.4 µs`** | ~23,000 matrices/s | Single-pass AST normalization + parallel provider math |
 
 ### Memory Footprint (Linux `/usr/bin/time -v` Peak RSS)
@@ -59,10 +62,12 @@ Measured on an AMD Ryzen 9 8945H (16 threads, AVX2, standalone Fat-LTO binary):
 | **Qwen 2.5 / 3 / 4 152k** | HF `tokenizers 1.0`: `7.60 ms` | `1.96 ms` | **`0.48 ms`** | **3.9x – 15x faster** | `332,000 == 332,000` |
 | **DeepSeek-V4 / V4.1 / V3 128k** | HF `tokenizers 1.0`: `7.42 ms` | `1.90 ms` | **`0.49 ms`** | **3.9x – 15x faster** | `336,000 == 336,000` |
 | **Meta Llama 3.3 128k** | HF `tokenizers 1.0`: `7.03 ms` | `1.85 ms` | **`0.47 ms`** | **3.8x – 15x faster** | `316,000 == 316,000` |
+| **RAG `XLM-R` Unigram Viterbi (`BGE-M3` 250k)** | HF `tokenizers 1.0`: `31.31 ms` | `6.39 ms` | **`0.28 ms`** | **4.9x – 111x faster** | `267,092 == 267,092` |
+| **RAG `BERT` WordPiece (`BGE / Nomic` 30.5k)** | HF `tokenizers 1.0`: `33.82 ms` | `9.85 ms` | **`0.45 ms`** | **3.4x – 75x faster** | `247,307 == 247,307` |
 
 ---
 
-## 294 / 294 Official Ground-Truth Certification (49 Repositories, 32 Vocabularies)
+## 330 / 330 Official Ground-Truth Certification (55 Repositories, 38 Vocabularies)
 
 Every row below was tested directly against its **official upstream reference library** (`tiktoken`, Moonshot `tokenization_kimi.py`, or Hugging Face `tokenizers 1.0` `CompiledTokenizer` loaded from the official Hugging Face repository's `tokenizer.json`). Format: `anytok / official (diff)`.
 

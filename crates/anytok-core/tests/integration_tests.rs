@@ -215,3 +215,70 @@ fn test_ast_safe_fit_never_orphans_tool_calls() {
         }
     }
 }
+
+#[test]
+fn test_universal_cloud_ollama_gguf_resolver_and_wordpiece_unigram() {
+    use anytok_core::bpe::{TokenizerFamily, count_text_tokens};
+    use anytok_core::specs::global_registry;
+
+    let reg = global_registry();
+
+    // 1. Ollama size-aware distillation routing (`14b` -> Qwen vs `70b` -> Llama3 vs `671b` -> DeepSeek)
+    assert_eq!(
+        reg.resolve("deepseek-r1:14b-qwen-distill-q4_K_M")
+            .unwrap()
+            .tokenizer,
+        TokenizerFamily::QwenBpe
+    );
+    assert_eq!(
+        reg.resolve("ollama/deepseek-r1:70b-fp16").unwrap().tokenizer,
+        TokenizerFamily::Llama3Bpe
+    );
+    assert_eq!(
+        reg.resolve("deepseek-r1:671b").unwrap().tokenizer,
+        TokenizerFamily::DeepSeekBpe
+    );
+
+    // 2. AWS Bedrock, Fireworks, Cloudflare, Vertex, and HuggingFace GGUF resolution
+    assert_eq!(
+        reg.resolve("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+            .unwrap()
+            .tokenizer,
+        TokenizerFamily::ClaudeBpe
+    );
+    assert_eq!(
+        reg.resolve("apac.meta.llama3-3-70b-instruct-v1:0")
+            .unwrap()
+            .tokenizer,
+        TokenizerFamily::Llama3Bpe
+    );
+    assert_eq!(
+        reg.resolve("accounts/fireworks/routers/glm-5p3-us")
+            .unwrap()
+            .tokenizer,
+        TokenizerFamily::GlmBpe
+    );
+    assert_eq!(
+        reg.resolve("@cf/zai-org/glm-5.3").unwrap().tokenizer,
+        TokenizerFamily::GlmBpe
+    );
+    assert_eq!(
+        reg.resolve("claude-haiku-5-5@default").unwrap().tokenizer,
+        TokenizerFamily::ClaudeBpe
+    );
+    assert_eq!(
+        reg.resolve("unsloth/Qwen4-35B-A3B-GGUF").unwrap().tokenizer,
+        TokenizerFamily::QwenBpe
+    );
+    assert_eq!(
+        reg.resolve("AtomicChat/Inkling-2-Mini-Uncensored-GGUF")
+            .unwrap()
+            .tokenizer,
+        TokenizerFamily::Inkling2Bpe
+    );
+
+    // 3. Exact WordPiece (`BAAI/bge-small-en-v1.5`) & Unigram Viterbi (`BAAI/bge-m3`)
+    let sample = "Hello world! How are you doing today in 2026?";
+    assert_eq!(count_text_tokens(sample, TokenizerFamily::BertWordPiece), 12);
+    assert_eq!(count_text_tokens(sample, TokenizerFamily::XlmrUnigram), 12);
+}

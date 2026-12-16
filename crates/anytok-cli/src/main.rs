@@ -1080,7 +1080,47 @@ fn cmd_bench(_args: &[String]) -> Result<(), String> {
         ms_asc_1m, mb_asc_mt, mtok_asc_mt
     );
 
-    // Benchmark 5: Full Multimodal + 12 MCP Tools `compare()` across ALL 13 Providers
+    // Benchmark 6b: 1 MB RAG Embedding WordPiece (`BAAI/bge-small-en-v1.5`, 0 mallocs + L1/L2 cache)
+    let _ = count_text_tokens(&text_1mb, TokenizerFamily::BertWordPiece);
+    let t_wp = Instant::now();
+    let mut tok_wp = 0usize;
+    for _ in 0..iters_1m {
+        tok_wp = std::hint::black_box(count_text_tokens(
+            std::hint::black_box(&text_1mb),
+            TokenizerFamily::BertWordPiece,
+        ));
+        sink ^= tok_wp;
+    }
+    let ms_wp = (t_wp.elapsed().as_secs_f64() * 1e3) / (iters_1m as f64);
+    let mb_wp =
+        ((bytes_1mb.len() * iters_1m) as f64) / t_wp.elapsed().as_secs_f64() / (1024.0 * 1024.0);
+    let mtok_wp = ((tok_wp * iters_1m) as f64) / t_wp.elapsed().as_secs_f64() / 1e6;
+    println!(
+        "  7. {BOLD}1 MB RAG WordPiece (BGE/Nomic 30.5k){RESET}      {:>8.3} ms     ({:.0} MB/s · {:.1}M tok/s)",
+        ms_wp, mb_wp, mtok_wp
+    );
+
+    // Benchmark 6c: 1 MB RAG Multilingual Unigram Viterbi (`BAAI/bge-m3` 250k, stack Viterbi + L1/L2)
+    let _ = count_text_tokens(&text_1mb, TokenizerFamily::XlmrUnigram);
+    let t_ug = Instant::now();
+    let mut tok_ug = 0usize;
+    for _ in 0..iters_1m {
+        tok_ug = std::hint::black_box(count_text_tokens(
+            std::hint::black_box(&text_1mb),
+            TokenizerFamily::XlmrUnigram,
+        ));
+        sink ^= tok_ug;
+    }
+    let ms_ug = (t_ug.elapsed().as_secs_f64() * 1e3) / (iters_1m as f64);
+    let mb_ug =
+        ((bytes_1mb.len() * iters_1m) as f64) / t_ug.elapsed().as_secs_f64() / (1024.0 * 1024.0);
+    let mtok_ug = ((tok_ug * iters_1m) as f64) / t_ug.elapsed().as_secs_f64() / 1e6;
+    println!(
+        "  8. {BOLD}1 MB RAG Unigram Viterbi (BGE-M3 250k){RESET}    {:>8.3} ms     ({:.0} MB/s · {:.1}M tok/s)",
+        ms_ug, mb_ug, mtok_ug
+    );
+
+    // Benchmark 7: Full Multimodal + 12 MCP Tools `compare()` across ALL Providers
     let complex_payload = build_benchmark_multimodal_payload();
     let iters_cmp = 2_000;
     let t4 = Instant::now();
@@ -1094,7 +1134,7 @@ fn cmd_bench(_args: &[String]) -> Result<(), String> {
     }
     let us_cmp = (t4.elapsed().as_secs_f64() * 1e6) / (iters_cmp as f64);
     println!(
-        "  7. {BOLD}Full 16-Model Multimodal+MCP `compare()`{RESET}  {:>8.1} µs     (12 tools + 2 imgs + PDF)",
+        "  9. {BOLD}Full 16-Model Multimodal+MCP `compare()`{RESET}  {:>8.1} µs     (12 tools + 2 imgs + PDF)",
         us_cmp
     );
 
@@ -1155,7 +1195,7 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
 
     if !online {
         println!(
-            "\n{BOLD}{CYAN}ANYTOK OFFLINE MMAP CACHE WARMUP (0 network calls — unpacking 25 embedded vocabs){RESET}\n  Target: {}",
+            "\n{BOLD}{CYAN}ANYTOK OFFLINE MMAP CACHE WARMUP (0 network calls — unpacking 38 embedded vocabs){RESET}\n  Target: {}",
             dir.display()
         );
         println!(
@@ -1164,7 +1204,7 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
         let t0 = Instant::now();
         preload_all_exact_tables();
         println!(
-            "  {GREEN}[ok]{RESET} All 25 embedded official vocabularies (3.16M BPE rules) mapped in {:.1} ms\n",
+            "  {GREEN}[ok]{RESET} All 38 embedded official vocabularies (4.89M BPE/SP/WordPiece/Unigram rules) mapped in {:.1} ms\n",
             t0.elapsed().as_secs_f64() * 1000.0
         );
         return Ok(());

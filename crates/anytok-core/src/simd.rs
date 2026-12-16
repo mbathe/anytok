@@ -427,6 +427,12 @@ pub enum PretokMode {
     Falcon3 = 10,
     /// `Motif-3` SuperBPE (`o200k` with space-chained multi-word phrases `(?: [Lu*Ll+])*`)
     SuperBpeO200k = 11,
+    /// `BERT / BGE / Nomic / MiniLM / Arctic` WordPiece (`BertNormalizer` lowercase+strip_accents+CJK + `BertPreTokenizer`)
+    BertWordPiece = 12,
+    /// `XLM-RoBERTa / BGE-M3 / Multilingual-E5 / Jina` Unigram (`NFKC` + collapse spaces + `Metaspace(prepend)`)
+    XlmrUnigram = 13,
+    /// `LG EXAONE 3.5` (`NFKC` fullwidth folding + `Gpt2SingleDigit`)
+    Gpt2SingleDigitNfkc = 14,
 }
 
 impl PretokMode {
@@ -444,6 +450,9 @@ impl PretokMode {
             9 => Self::Gpt2SingleDigit,
             10 => Self::Falcon3,
             11 => Self::SuperBpeO200k,
+            12 => Self::BertWordPiece,
+            13 => Self::XlmrUnigram,
+            14 => Self::Gpt2SingleDigitNfkc,
             _ => Self::OpenAiO200k,
         }
     }
@@ -461,7 +470,10 @@ impl PretokMode {
             | Self::SentencePiece
             | Self::SentencePiecePrepend
             | Self::Gpt2SingleDigit
-            | Self::Falcon3 => 1,
+            | Self::Gpt2SingleDigitNfkc
+            | Self::Falcon3
+            | Self::BertWordPiece
+            | Self::XlmrUnigram => 1,
         }
     }
 
@@ -502,12 +514,27 @@ pub fn pretokenize_with_mode<F>(bytes: &[u8], mode: PretokMode, mut on_piece: F)
 where
     F: FnMut(&[u8]),
 {
+    if mode == PretokMode::BertWordPiece {
+        pretokenize_bert_wordpiece(bytes, &mut on_piece);
+        return;
+    }
+
+    if mode == PretokMode::XlmrUnigram {
+        pretokenize_xlmr_unigram(bytes, &mut on_piece);
+        return;
+    }
+
     if matches!(mode, PretokMode::SentencePiece | PretokMode::SentencePiecePrepend) {
         pretokenize_sentencepiece_zero_copy(
             bytes,
             mode == PretokMode::SentencePiecePrepend,
             &mut on_piece,
         );
+        return;
+    }
+
+    if mode == PretokMode::Gpt2SingleDigitNfkc {
+        pretokenize_gpt2_nfkc(bytes, &mut on_piece);
         return;
     }
 
@@ -526,6 +553,246 @@ where
     }
 
     pretokenize_unicode(bytes, mode, &mut on_piece);
+}
+
+/// Zero-alloc BERT WordPiece Normalizer + Pre-Tokenizer (`lowercase + strip_accents + CJK isolation + punct split`).
+fn pretokenize_bert_wordpiece<F>(bytes: &[u8], on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut buf = [0u8; 192];
+    let mut blen = 0usize;
+
+    let flush = |b: &[u8; 192], bl: &mut usize, cb: &mut F| {
+        if *bl > 0 {
+            cb(&b[..*bl]);
+            *bl = 0;
+        }
+    };
+
+    while i < len {
+        let b0 = bytes[i];
+        if b0 < 0x80 {
+            if b0 == 0 || b0 <= 0x20 || b0 == 0x7F {
+                flush(&buf, &mut blen, on_piece);
+            } else if b0.is_ascii_punctuation() {
+                flush(&buf, &mut blen, on_piece);
+                let single = [b0];
+                on_piece(&single);
+            } else {
+                let lc = b0.to_ascii_lowercase();
+                if blen >= 188 {
+                    flush(&buf, &mut blen, on_piece);
+                }
+                buf[blen] = lc;
+                blen += 1;
+            }
+            i += 1;
+            continue;
+        }
+
+        let (cp, w) = decode_utf8_at(bytes, i);
+        i += w;
+
+        // Skip Unicode control/format chars or combining accent marks (`\u0300..=\u036F`)
+        if cp == 0xFFFD || (0x0300..=0x036F).contains(&cp) || cp <= 0x009F {
+            continue;
+        }
+
+        let kind = classify_cp(cp);
+        if matches!(kind, CpKind::Space | CpKind::Newline) {
+            flush(&buf, &mut blen, on_piece);
+            continue;
+        }
+
+        // CJK ideographs & Punctuation/Symbols/Emojis are isolated in `BertNormalizer` + `BertPreTokenizer`!
+        if kind == CpKind::Han || kind == CpKind::PunctOrSymbol || is_hf_punc_char(cp) {
+            flush(&buf, &mut blen, on_piece);
+            if let Some(ch) = char::from_u32(cp) {
+                let mut tmp = [0u8; 4];
+                let s = ch.encode_utf8(&mut tmp);
+                on_piece(s.as_bytes());
+            }
+            continue;
+        }
+
+        // Fold accented Latin characters (`À..ɏ`) to stripped lowercase ASCII when possible
+        if let Some(folded_ascii) = fold_latin_accent_lowercase(cp) {
+            if blen >= 188 {
+                flush(&buf, &mut blen, on_piece);
+            }
+            for &fb in folded_ascii {
+                buf[blen] = fb;
+                blen += 1;
+            }
+        } else if let Some(ch) = char::from_u32(cp) {
+            for lch in ch.to_lowercase() {
+                let mut tmp = [0u8; 4];
+                let s = lch.encode_utf8(&mut tmp);
+                if blen + s.len() >= 190 {
+                    flush(&buf, &mut blen, on_piece);
+                }
+                buf[blen..blen + s.len()].copy_from_slice(s.as_bytes());
+                blen += s.len();
+            }
+        }
+    }
+    flush(&buf, &mut blen, on_piece);
+}
+
+#[inline(always)]
+fn fold_latin_accent_lowercase(cp: u32) -> Option<&'static [u8]> {
+    match cp {
+        0x00C0..=0x00C5 | 0x00E0..=0x00E5 | 0x0100..=0x0105 => Some(b"a"),
+        0x00C6 | 0x00E6 => Some(b"ae"),
+        0x00C7 | 0x00E7 | 0x0106..=0x010D => Some(b"c"),
+        0x010E | 0x010F => Some(b"d"),
+        0x00C8..=0x00CB | 0x00E8..=0x00EB | 0x0112..=0x011B => Some(b"e"),
+        0x011C..=0x0123 => Some(b"g"),
+        0x00CC..=0x00CF | 0x00EC..=0x00EF | 0x0128..=0x0131 => Some(b"i"),
+        0x0141..=0x0148 => Some(b"n"),
+        0x00D1 | 0x00F1 => Some(b"n"),
+        0x00D2..=0x00D6 | 0x00D8 | 0x00F2..=0x00F6 | 0x00F8 | 0x014C..=0x0151 => Some(b"o"),
+        0x0152 | 0x0153 => Some(b"oe"),
+        0x0154..=0x0159 => Some(b"r"),
+        0x015A..=0x0161 => Some(b"s"),
+        0x0162..=0x0165 => Some(b"t"),
+        0x00D9..=0x00DC | 0x00F9..=0x00FC | 0x0168..=0x0173 => Some(b"u"),
+        0x00DD | 0x00FD | 0x00FF | 0x0176..=0x0178 => Some(b"y"),
+        0x0179..=0x017E => Some(b"z"),
+        _ => None,
+    }
+}
+
+/// Zero-alloc XLM-RoBERTa / SentencePiece Unigram Normalizer + Metaspace Pre-Tokenizer:
+/// Normalizes `[ \t\r\n\u3000]+` -> single `' '` (`▁`), folds fullwidth ASCII `\uFF01..=\uFF5E`,
+/// prepends `' '` (`add_prefix_space = true`), and emits each `' ' + word` on a 192-byte stack buffer!
+fn pretokenize_xlmr_unigram<F>(bytes: &[u8], on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    let len = bytes.len();
+    if len == 0 {
+        return;
+    }
+    let mut i = 0usize;
+    let mut buf = [0u8; 192];
+
+    while i < len {
+        // Consume any leading/inter-word whitespace run (`[ \t\r\n]+` or Unicode spaces)
+        let mut saw_ws = false;
+        while i < len {
+            let b0 = bytes[i];
+            if b0 < 0x80 {
+                if matches!(b0, b' ' | b'\t' | b'\r' | b'\n' | 0x0B | 0x0C) {
+                    saw_ws = true;
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            let (cp, w) = decode_utf8_at(bytes, i);
+            if matches!(classify_cp(cp), CpKind::Space | CpKind::Newline) {
+                saw_ws = true;
+                i += w;
+            } else {
+                break;
+            }
+        }
+
+        // Trailing whitespace at EOF becomes a standalone `' '` (`▁`, id=6)!
+        if i >= len {
+            if saw_ws {
+                on_piece(b" ");
+            }
+            break;
+        }
+
+        // Every word gets a single leading `' '` (`add_prefix_space = true` at BOF, or collapsed space)
+        buf[0] = b' ';
+        let mut blen = 1usize;
+
+        while i < len {
+            let b0 = bytes[i];
+            if b0 < 0x80 {
+                if matches!(b0, b' ' | b'\t' | b'\r' | b'\n' | 0x0B | 0x0C) {
+                    break;
+                }
+                if b0 == 0 || b0 < 0x20 || b0 == 0x7F {
+                    i += 1;
+                    continue;
+                }
+                if blen >= 188 {
+                    on_piece(&buf[..blen]);
+                    blen = 0;
+                }
+                buf[blen] = b0;
+                blen += 1;
+                i += 1;
+                continue;
+            }
+
+            let (cp, w) = decode_utf8_at(bytes, i);
+            if matches!(classify_cp(cp), CpKind::Space | CpKind::Newline) {
+                break;
+            }
+            i += w;
+
+            // NFKC fullwidth ASCII folding (`\uFF01..=\uFF5E` -> `0x21..=0x7E`)
+            if (0xFF01..=0xFF5E).contains(&cp) {
+                if blen >= 188 {
+                    on_piece(&buf[..blen]);
+                    blen = 0;
+                }
+                buf[blen] = (cp - 0xFEE0) as u8;
+                blen += 1;
+                continue;
+            }
+
+            if let Some(ch) = char::from_u32(cp) {
+                let mut tmp = [0u8; 4];
+                let s = ch.encode_utf8(&mut tmp);
+                if blen + s.len() >= 190 {
+                    on_piece(&buf[..blen]);
+                    blen = 0;
+                }
+                buf[blen..blen + s.len()].copy_from_slice(s.as_bytes());
+                blen += s.len();
+            }
+        }
+
+        if blen > 0 {
+            on_piece(&buf[..blen]);
+        }
+    }
+}
+
+/// NFKC wrapper for `Gpt2SingleDigit` (`LG EXAONE 3.5`): zero-copy fast-path when no fullwidth chars exist!
+fn pretokenize_gpt2_nfkc<F>(bytes: &[u8], on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    // 99.9% fast-path: if no `\xEF\xBC`..`\xEF\xBD` fullwidth UTF-8 lead byte (`0xEF`) exists, zero copy!
+    if memchr::memchr(0xEF, bytes).is_none() {
+        pretokenize_gpt2_family(bytes, PretokMode::Gpt2SingleDigit, on_piece);
+        return;
+    }
+    let mut norm = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let (cp, w) = decode_utf8_at(bytes, i);
+        i += w;
+        if (0xFF01..=0xFF5E).contains(&cp) {
+            norm.push((cp - 0xFEE0) as u8);
+        } else if cp == 0x3000 {
+            norm.push(b' ');
+        } else {
+            norm.extend_from_slice(&bytes[i - w..i]);
+        }
+    }
+    pretokenize_gpt2_family(&norm, PretokMode::Gpt2SingleDigit, on_piece);
 }
 
 /// Zero-Copy SentencePiece Pre-Tokenizer supporting BOTH `Replace(" ", "▁")` (Gemma, Gemini, Yi, ERNIE)

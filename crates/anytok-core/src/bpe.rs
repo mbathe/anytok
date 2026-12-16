@@ -60,6 +60,12 @@ pub enum TokenizerFamily {
     MotifBpe,
     ErgoSentencePiece,
     FlintBpe,
+    BertWordPiece,
+    XlmrUnigram,
+    DeepSeekV2Bpe,
+    DeepSeekCoderV1Bpe,
+    ExaoneBpe,
+    NanbeigeSentencePiece,
 }
 
 impl TokenizerFamily {
@@ -99,6 +105,12 @@ impl TokenizerFamily {
             Self::MotifBpe => 31,
             Self::ErgoSentencePiece => 32,
             Self::FlintBpe => 33,
+            Self::BertWordPiece => 34,
+            Self::XlmrUnigram => 35,
+            Self::DeepSeekV2Bpe => 36,
+            Self::DeepSeekCoderV1Bpe => 37,
+            Self::ExaoneBpe => 38,
+            Self::NanbeigeSentencePiece => 39,
         }
     }
 
@@ -112,6 +124,9 @@ impl TokenizerFamily {
             | Self::Inkling2Bpe
             | Self::FlintBpe => PretokMode::OpenAiO200k,
             Self::MotifBpe => PretokMode::SuperBpeO200k,
+            Self::BertWordPiece => PretokMode::BertWordPiece,
+            Self::XlmrUnigram => PretokMode::XlmrUnigram,
+            Self::ExaoneBpe => PretokMode::Gpt2SingleDigitNfkc,
             Self::Cl100kBase
             | Self::Llama3Bpe
             | Self::GlmBpe
@@ -129,9 +144,14 @@ impl TokenizerFamily {
             Self::GrokSentencePiece
             | Self::SolarSentencePiece
             | Self::Llama2SentencePiece
-            | Self::MistralSentencePiece => PretokMode::SentencePiecePrepend,
+            | Self::MistralSentencePiece
+            | Self::NanbeigeSentencePiece => PretokMode::SentencePiecePrepend,
             Self::Gpt2R50k | Self::GraniteBpe => PretokMode::Gpt2ByteLevel,
-            Self::CohereBpe | Self::StarCoderBpe | Self::SmolLmBpe => PretokMode::Gpt2SingleDigit,
+            Self::CohereBpe
+            | Self::StarCoderBpe
+            | Self::SmolLmBpe
+            | Self::DeepSeekV2Bpe
+            | Self::DeepSeekCoderV1Bpe => PretokMode::Gpt2SingleDigit,
             Self::Falcon3Bpe => PretokMode::Falcon3,
         }
     }
@@ -172,6 +192,12 @@ impl TokenizerFamily {
             Self::MotifBpe => Some(("motif3.anytokbpe", "motif3_tokenizer.json", false)),
             Self::ErgoSentencePiece => Some(("ergo.anytokbpe", "ergo_tokenizer.json", false)),
             Self::FlintBpe => Some(("flint.anytokbpe", "flint_tokenizer.json", false)),
+            Self::BertWordPiece => Some(("bert_wp.anytokbpe", "bert_wp_tokenizer.json", false)),
+            Self::XlmrUnigram => Some(("xlmr_ug.anytokbpe", "xlmr_ug_tokenizer.json", false)),
+            Self::DeepSeekV2Bpe => Some(("deepseek_v2.anytokbpe", "deepseek_v2_tokenizer.json", false)),
+            Self::DeepSeekCoderV1Bpe => Some(("deepseek_coder_v1.anytokbpe", "deepseek_coder_v1_tokenizer.json", false)),
+            Self::ExaoneBpe => Some(("exaone35.anytokbpe", "exaone35_tokenizer.json", false)),
+            Self::NanbeigeSentencePiece => Some(("nanbeige43.anytokbpe", "nanbeige43_tokenizer.json", false)),
         }
     }
 
@@ -212,6 +238,12 @@ impl TokenizerFamily {
             Self::MotifBpe => Some(include_bytes!("../vocabs/motif3.ezbpe")),
             Self::ErgoSentencePiece => Some(include_bytes!("../vocabs/ergo.ezbpe")),
             Self::FlintBpe => Some(include_bytes!("../vocabs/flint.ezbpe")),
+            Self::BertWordPiece => Some(include_bytes!("../vocabs/bert_wp.ezbpe")),
+            Self::XlmrUnigram => Some(include_bytes!("../vocabs/xlmr_ug.ezbpe")),
+            Self::DeepSeekV2Bpe => Some(include_bytes!("../vocabs/deepseek_v2.ezbpe")),
+            Self::DeepSeekCoderV1Bpe => Some(include_bytes!("../vocabs/deepseek_coder_v1.ezbpe")),
+            Self::ExaoneBpe => Some(include_bytes!("../vocabs/exaone35.ezbpe")),
+            Self::NanbeigeSentencePiece => Some(include_bytes!("../vocabs/nanbeige43.ezbpe")),
         }
     }
 }
@@ -228,6 +260,8 @@ const EMPTY_RANK: u32 = u32::MAX;
 const BINARY_CACHE_MAGIC: &[u8; 8] = b"ATBPE004";
 const FLAG_EXACT_VOCAB: u8 = 0b0000_0001;
 const FLAG_CHAR_LEVEL_SP: u8 = 0b0000_0010;
+const FLAG_WORDPIECE: u8 = 0b0000_0100;
+const FLAG_UNIGRAM: u8 = 0b0000_1000;
 
 #[cfg(unix)]
 unsafe extern "C" {
@@ -291,6 +325,8 @@ pub struct FlatRankTable {
     entry_count: usize,
     is_exact_vocab: bool,
     is_char_level_sp: bool,
+    is_wordpiece: bool,
+    is_unigram: bool,
     detected_mode: PretokMode,
     table_id: u8,
 }
@@ -335,6 +371,8 @@ impl FlatRankTable {
             entry_count: 0,
             is_exact_vocab,
             is_char_level_sp,
+            is_wordpiece: false,
+            is_unigram: false,
             detected_mode: if is_char_level_sp {
                 PretokMode::SentencePiece
             } else {
@@ -546,20 +584,85 @@ impl FlatRankTable {
         Ok(table)
     }
 
-    /// Parses Hugging Face `tokenizer.json` BPE files — automatically detects BOTH:
-    /// - GPT-2 ByteLevel BPE (`DeepSeek-V3`, `Qwen-2.5/3`, `Llama-3.3`, `Mistral-HF`)
-    /// - Google SentencePiece Metaspace BPE (`Gemma-2 / Gemma-3 / Gemini 256k`, zero-copy `'▁' -> ' '`)!
+    /// Parses ANY Hugging Face `tokenizer.json` file — automatically compiles:
+    /// - GPT-2 / Tiktoken / SuperBPE ByteLevel BPE (`DeepSeek`, `Qwen`, `Llama`, `Motif`, `EXAONE`, `GLM`)
+    /// - SentencePiece Metaspace BPE (`Gemma`, `Gemini`, `Llama-2`, `Mistral-v0.3`, `Grok`, `Solar`, `Nanbeige`)
+    /// - BERT `WordPiece` (`BAAI/bge-small/base/large`, `nomic-embed`, `all-MiniLM`, `mxbai`, `snowflake-arctic`)
+    /// - XLM-RoBERTa / SentencePiece `Unigram` Viterbi (`BAAI/bge-m3`, `multilingual-e5`, `jina-embeddings-v3`)
     pub fn from_hf_tokenizer_json_str(raw_json: &str, table_id: u8) -> Result<Self, String> {
         let root: Value = serde_json::from_str(raw_json)
             .map_err(|e| format!("Invalid HuggingFace tokenizer.json: {e}"))?;
 
+        let model_type = root
+            .pointer("/model/type")
+            .and_then(Value::as_str)
+            .unwrap_or("BPE");
+
+        if model_type.eq_ignore_ascii_case("WordPiece") {
+            let vocab = root
+                .pointer("/model/vocab")
+                .and_then(Value::as_object)
+                .ok_or("Missing /model/vocab object in WordPiece tokenizer.json")?;
+            let est = vocab.len().max(2048);
+            let mut table = Self::with_capacity(est, est * 8, true, false, table_id);
+            table.is_wordpiece = true;
+            table.detected_mode = PretokMode::BertWordPiece;
+            for (tok_str, id_val) in vocab {
+                if !tok_str.is_empty() {
+                    let id = id_val.as_u64().unwrap_or(0) as u32;
+                    table.insert(tok_str.as_bytes(), id);
+                }
+            }
+            return Ok(table);
+        }
+
+        if model_type.eq_ignore_ascii_case("Unigram") {
+            let vocab_arr = root
+                .pointer("/model/vocab")
+                .and_then(Value::as_array)
+                .ok_or("Missing /model/vocab array in Unigram tokenizer.json")?;
+            let unk_id = root
+                .pointer("/model/unk_id")
+                .and_then(Value::as_u64)
+                .unwrap_or(u64::MAX) as usize;
+            let est = vocab_arr.len().max(4096);
+            let mut table = Self::with_capacity(est, est * 9, true, true, table_id);
+            table.is_unigram = true;
+            table.detected_mode = PretokMode::XlmrUnigram;
+            let mut buf = Vec::with_capacity(64);
+            for (idx, item) in vocab_arr.iter().enumerate() {
+                if idx == unk_id {
+                    continue;
+                }
+                if let Value::Array(pair) = item
+                    && pair.len() == 2
+                    && let Some(tok_str) = pair[0].as_str()
+                    && let Some(score) = pair[1].as_f64()
+                {
+                    // Skip special framing tags `<s>`, `<pad>`, `</s>` that have score == 0.0
+                    if score == 0.0 && tok_str.starts_with('<') && tok_str.ends_with('>') {
+                        continue;
+                    }
+                    buf.clear();
+                    push_sp_piece(tok_str, &mut buf);
+                    if !buf.is_empty() {
+                        let quantized_cost = ((-score).max(0.0) * 16384.0).round() as u32;
+                        table.insert(&buf, quantized_cost.max(1));
+                    }
+                }
+            }
+            return Ok(table);
+        }
+
         let norm_str = root.get("normalizer").map(Value::to_string).unwrap_or_default();
+        let pt_str = root.get("pre_tokenizer").map(Value::to_string).unwrap_or_default();
         let is_byte_fallback_sp = root
             .pointer("/model/byte_fallback")
             .and_then(Value::as_bool)
             .unwrap_or(false)
             || norm_str.contains("▁")
-            || norm_str.contains("\\u2581");
+            || norm_str.contains("\\u2581")
+            || pt_str.contains("\"Metaspace\"");
 
         let auto_mode = detect_hf_pretok_mode(&root, &norm_str, is_byte_fallback_sp);
 
@@ -693,6 +796,12 @@ impl FlatRankTable {
         if self.is_char_level_sp {
             flags |= FLAG_CHAR_LEVEL_SP;
         }
+        if self.is_wordpiece {
+            flags |= FLAG_WORDPIECE;
+        }
+        if self.is_unigram {
+            flags |= FLAG_UNIGRAM;
+        }
         raw.push(flags);
         raw.push(self.detected_mode as u8);
         raw.extend_from_slice(&(entries.len() as u32).to_le_bytes());
@@ -728,6 +837,8 @@ impl FlatRankTable {
 
         let mut table =
             Self::with_capacity(entry_count, slab_len + 64, is_exact_vocab, is_char_level_sp, table_id);
+        table.is_wordpiece = (flags & FLAG_WORDPIECE) != 0;
+        table.is_unigram = (flags & FLAG_UNIGRAM) != 0;
         table.detected_mode = detected_mode;
 
         let mut p = 17usize;
@@ -769,6 +880,12 @@ impl FlatRankTable {
         }
         if self.is_char_level_sp {
             flags |= FLAG_CHAR_LEVEL_SP;
+        }
+        if self.is_wordpiece {
+            flags |= FLAG_WORDPIECE;
+        }
+        if self.is_unigram {
+            flags |= FLAG_UNIGRAM;
         }
         hdr[9] = flags;
         hdr[10] = self.detected_mode as u8;
@@ -873,6 +990,8 @@ impl FlatRankTable {
                     entry_count,
                     is_exact_vocab: (flags & FLAG_EXACT_VOCAB) != 0,
                     is_char_level_sp: (flags & FLAG_CHAR_LEVEL_SP) != 0,
+                    is_wordpiece: (flags & FLAG_WORDPIECE) != 0,
+                    is_unigram: (flags & FLAG_UNIGRAM) != 0,
                     detected_mode,
                     table_id,
                 })
@@ -959,7 +1078,11 @@ fn detect_hf_pretok_mode(root: &Value, norm_str: &str, is_sp: bool) -> PretokMod
     } else if pt_str.contains("\"individual_digits\":true")
         || pt_str.contains("\"individual_digits\": true")
     {
-        PretokMode::Gpt2SingleDigit
+        if norm_str.contains("\"NFKC\"") {
+            PretokMode::Gpt2SingleDigitNfkc
+        } else {
+            PretokMode::Gpt2SingleDigit
+        }
     } else if pt_str.contains("(?: ") {
         PretokMode::SuperBpeO200k
     } else if pt_str.contains("\\p{Lu}") || pt_str.contains("\\\\p{Lu}") {
@@ -1196,8 +1319,8 @@ fn count_piece_bpe_zero_alloc(table: &FlatRankTable, piece: &[u8]) -> usize {
     }
 
     // Ultra-fast O(1) 2-byte piece shortcut (`0.3 ns`, zero hashing, zero hash probes, zero merge loop!):
-    // Any 2-byte piece is EITHER 1 token (if in `pair2_ranks`) OR 2 single-byte tokens!
-    if len == 2 && !table.is_char_level_sp {
+    // Any 2-byte piece in byte-level BPE is EITHER 1 token (if in `pair2_ranks`) OR 2 single-byte tokens!
+    if len == 2 && !table.is_char_level_sp && !table.is_wordpiece && !table.is_unigram {
         return if table.get_pair2_rank(piece[0], piece[1]) != EMPTY_RANK {
             1
         } else {
@@ -1218,7 +1341,8 @@ fn count_piece_bpe_zero_alloc(table: &FlatRankTable, piece: &[u8]) -> usize {
     let raw_hash = FlatRankTable::hash_bytes(piece);
 
     // 1. Single-token exact match (~80% of words, identifiers, operators, indentation runs!)
-    if table.get_rank_with_hash(piece, raw_hash).is_some() {
+    //    (Skipped for Unigram where Viterbi searches minimum sum-of-negative-log-probs!)
+    if !table.is_unigram && table.get_rank_with_hash(piece, raw_hash).is_some() {
         return 1;
     }
 
@@ -1248,8 +1372,26 @@ fn count_piece_bpe_zero_alloc(table: &FlatRankTable, piece: &[u8]) -> usize {
         return count;
     }
 
-    // 4. Long piece windowing (> 192 bytes continuous blob or SuperBPE multi-word sentence)
-    let count = if len > MAX_STACK_BPE_LEN {
+    // 4. Dispatch to Zero-Alloc Stack Engine (`WordPiece`, `Unigram Viterbi`, or `BPE Merger`)
+    let count = if table.is_wordpiece {
+        run_stack_wordpiece(table, piece)
+    } else if table.is_unigram {
+        if len > MAX_STACK_BPE_LEN {
+            let mut total = 0usize;
+            let mut offset = 0usize;
+            while offset < len {
+                let mut end = (offset + 160).min(len);
+                while end < len && (piece[end] & 0xC0) == 0x80 {
+                    end += 1;
+                }
+                total += run_stack_unigram_viterbi(table, &piece[offset..end]);
+                offset = end;
+            }
+            total
+        } else {
+            run_stack_unigram_viterbi(table, piece)
+        }
+    } else if len > MAX_STACK_BPE_LEN {
         let mut total = 0usize;
         let mut offset = 0usize;
         while offset < len {
@@ -1291,6 +1433,156 @@ fn store_l1_cache(cache_idx: usize, salted_hash: u64, byte_len: u32, token_count
             };
         }
     });
+}
+
+/// Zero-Allocation Stack Greedy Longest-Match-First `WordPiece` Engine (`BERT`, `BGE`, `Nomic`, `MiniLM`).
+#[inline]
+fn run_stack_wordpiece(table: &FlatRankTable, piece: &[u8]) -> usize {
+    let n = piece.len();
+    if n == 0 {
+        return 0;
+    }
+    // `max_input_chars_per_word = 100`: words exceeding 100 UTF-8 codepoints emit 1 `[UNK]` token
+    let char_count = piece.iter().filter(|&&b| (b & 0xC0) != 0x80).count();
+    if char_count > 100 {
+        return 1;
+    }
+
+    let mut start = 0usize;
+    let mut tokens = 0usize;
+    let mut sub_buf = [0u8; 196];
+    sub_buf[0] = b'#';
+    sub_buf[1] = b'#';
+
+    while start < n {
+        let mut matched = false;
+        if start == 0 {
+            let mut end = n;
+            while end > 0 {
+                if table.get_rank(&piece[0..end]).is_some() {
+                    start = end;
+                    tokens += 1;
+                    matched = true;
+                    break;
+                }
+                end -= 1;
+                while end > 0 && (piece[end] & 0xC0) == 0x80 {
+                    end -= 1;
+                }
+            }
+        } else {
+            let mut rem = (n - start).min(192);
+            while rem > 0 && start + rem < n && (piece[start + rem] & 0xC0) == 0x80 {
+                rem -= 1;
+            }
+            sub_buf[2..2 + rem].copy_from_slice(&piece[start..start + rem]);
+            let mut end = start + rem;
+            while end > start {
+                let sub_len = 2 + (end - start);
+                if table.get_rank(&sub_buf[..sub_len]).is_some() {
+                    start = end;
+                    tokens += 1;
+                    matched = true;
+                    break;
+                }
+                end -= 1;
+                while end > start && (piece[end] & 0xC0) == 0x80 {
+                    end -= 1;
+                }
+            }
+        }
+
+        // If any sub-span has no WordPiece match, the entire word collapses to 1 `[UNK]` token!
+        if !matched {
+            return 1;
+        }
+    }
+
+    tokens
+}
+
+/// Zero-Allocation Stack Fixed-Point Viterbi `Unigram` Engine (`XLM-RoBERTa`, `BGE-M3`, `Multilingual-E5`).
+#[inline]
+fn run_stack_unigram_viterbi(table: &FlatRankTable, piece: &[u8]) -> usize {
+    let n = piece.len();
+    if n == 0 {
+        return 0;
+    }
+
+    const INF_COST: u64 = u64::MAX / 4;
+    const UNK_PENALTY: u64 = 31 * 16384; // `min_score (-20.36) - 10.0` scaled by 16384
+    const MAX_UNIGRAM_BYTES: usize = 48;
+
+    let mut dp_cost = [INF_COST; MAX_STACK_BPE_LEN + 1];
+    let mut dp_toks = [0u16; MAX_STACK_BPE_LEN + 1];
+    let mut dp_unk = [false; MAX_STACK_BPE_LEN + 1];
+    dp_cost[0] = 0;
+
+    let mut i = 0usize;
+    while i < n {
+        let base_cost = dp_cost[i];
+        if base_cost < INF_COST {
+            let base_toks = dp_toks[i];
+            let max_end = (i + MAX_UNIGRAM_BYTES).min(n);
+
+            // Walk UTF-8 character boundaries from `i` up to `max_end`
+            let first_char_len = utf8_char_width(piece[i]).min(n - i);
+            let mut has_single_char_vocab = false;
+
+            let mut j = i;
+            while j < max_end {
+                let cw = utf8_char_width(piece[j]).min(n - j);
+                j += cw;
+                let span_len = j - i;
+                let rank_opt = if span_len == 2 {
+                    let r = table.get_pair2_rank(piece[i], piece[i + 1]);
+                    if r != EMPTY_RANK { Some(r) } else { None }
+                } else {
+                    table.get_rank(&piece[i..j])
+                };
+
+                if let Some(cost) = rank_opt {
+                    if j == i + first_char_len {
+                        has_single_char_vocab = true;
+                    }
+                    let cand_cost = base_cost + (cost as u64);
+                    if cand_cost < dp_cost[j] {
+                        dp_cost[j] = cand_cost;
+                        dp_toks[j] = base_toks + 1;
+                        dp_unk[j] = false;
+                    }
+                }
+            }
+
+            // Unknown single-codepoint fallback with SentencePiece `fuse_unk = true`
+            if !has_single_char_vocab {
+                let unk_end = i + first_char_len;
+                let cand_cost = base_cost + UNK_PENALTY;
+                if cand_cost < dp_cost[unk_end] {
+                    dp_cost[unk_end] = cand_cost;
+                    dp_toks[unk_end] = if dp_unk[i] { base_toks } else { base_toks + 1 };
+                    dp_unk[unk_end] = true;
+                }
+            }
+        }
+
+        i += utf8_char_width(piece[i]).min(n - i);
+    }
+
+    (dp_toks[n] as usize).max(1)
+}
+
+#[inline(always)]
+const fn utf8_char_width(b0: u8) -> usize {
+    if b0 < 0x80 {
+        1
+    } else if b0 < 0xE0 {
+        2
+    } else if b0 < 0xF0 {
+        3
+    } else {
+        4
+    }
 }
 
 #[inline]
@@ -1736,6 +2028,12 @@ pub fn preload_all_exact_tables() {
         TokenizerFamily::MotifBpe,
         TokenizerFamily::ErgoSentencePiece,
         TokenizerFamily::FlintBpe,
+        TokenizerFamily::BertWordPiece,
+        TokenizerFamily::XlmrUnigram,
+        TokenizerFamily::DeepSeekV2Bpe,
+        TokenizerFamily::DeepSeekCoderV1Bpe,
+        TokenizerFamily::ExaoneBpe,
+        TokenizerFamily::NanbeigeSentencePiece,
     ] {
         let _ = exact_table_for_family(fam);
     }
@@ -1834,16 +2132,27 @@ fn count_bytes_parallel(bytes: &[u8], table: &FlatRankTable, mode: PretokMode) -
         start = end;
     }
 
+    let n_ranges = ranges.len();
     ranges
         .into_par_iter()
         .enumerate()
-        .map(|(chunk_idx, slice)| {
+        .map(|(chunk_idx, mut slice)| {
             // Note: `SentencePiecePrepend` (`Prepend("▁")`) ONLY prepends at document offset 0 (`chunk_idx == 0`)!
             let chunk_mode = if chunk_idx > 0 && mode == PretokMode::SentencePiecePrepend {
                 PretokMode::SentencePiece
             } else {
                 mode
             };
+            // In `XlmrUnigram`, trailing whitespace on internal chunks collapses into the next chunk's leading `' '`!
+            if mode == PretokMode::XlmrUnigram && chunk_idx + 1 < n_ranges {
+                while let Some(&last) = slice.last() {
+                    if matches!(last, b' ' | b'\t' | b'\r' | b'\n') {
+                        slice = &slice[..slice.len() - 1];
+                    } else {
+                        break;
+                    }
+                }
+            }
             count_bytes_serial(slice, table, chunk_mode)
         })
         .sum()
@@ -1902,7 +2211,10 @@ fn adjust_for_tokenizer_family(
         | TokenizerFamily::GrokSentencePiece
         | TokenizerFamily::SolarSentencePiece => normalized_o200k * 1.035,
         TokenizerFamily::Llama2SentencePiece
-        | TokenizerFamily::MistralSentencePiece => normalized_o200k * 1.15,
+        | TokenizerFamily::MistralSentencePiece
+        | TokenizerFamily::NanbeigeSentencePiece
+        | TokenizerFamily::BertWordPiece
+        | TokenizerFamily::XlmrUnigram => normalized_o200k * 1.15,
         TokenizerFamily::Llama3Bpe => normalized_o200k * 1.015,
         TokenizerFamily::DeepSeekBpe | TokenizerFamily::FlintBpe => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
@@ -1915,7 +2227,10 @@ fn adjust_for_tokenizer_family(
         TokenizerFamily::Gpt2R50k
         | TokenizerFamily::GraniteBpe
         | TokenizerFamily::StarCoderBpe
-        | TokenizerFamily::SmolLmBpe => normalized_o200k * 1.08,
+        | TokenizerFamily::SmolLmBpe
+        | TokenizerFamily::DeepSeekV2Bpe
+        | TokenizerFamily::DeepSeekCoderV1Bpe
+        | TokenizerFamily::ExaoneBpe => normalized_o200k * 1.08,
         TokenizerFamily::KimiTiktoken => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.005 - 0.08 * non_ascii_ratio).max(0.84)
