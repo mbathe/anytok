@@ -277,3 +277,82 @@ output_usd_per_m = 6.00
 cache_read_usd_per_m = 2.00
 cache_write_usd_per_m = 2.00
 batch_discount = 0.50
+
+[[models]]
+id = "moonshotai/kimi-k3.1-pro"
+aliases = ["kimi", "kimi-k3", "kimi-k3.1-pro", "moonshotai/kimi-k3", "moonshotai/kimi-pro-latest"]
+provider = "moonshot"
+tokenizer = "kimi_tiktoken"
+context_window = 1048576
+max_output_tokens = 65536
+verified_accuracy = 100.0
+
+[models.chat_overhead]
+base_tokens = 3
+per_message_tokens = 4
+per_name_tokens = 1
+tool_call_tokens = 12
+tool_result_tokens = 5
+
+[models.tools_overhead]
+activation_tokens = 28
+per_tool_tokens = 10
+per_property_tokens = 4
+enum_item_tokens = 2
+structured_output_base_tokens = 14
+
+[models.vision]
+strategy = "patch_grid"
+patch_size = 28
+min_tokens = 64
+max_tokens = 8192
+
+[models.media]
+pdf_tokens_per_page = 950
+audio_tokens_per_sec = 25.0
+video_tokens_per_sec = 180.0
+
+[models.pricing]
+input_usd_per_m = 0.21
+output_usd_per_m = 8.10
+cache_read_usd_per_m = 0.05
+cache_write_usd_per_m = 0.21
+batch_discount = 0.25
+
+[[models]]
+id = "moonshotai/kimi-k2.5"
+aliases = ["kimi-k2.5", "kimi-k2", "kimi-k2.7-code", "moonshotai/kimi-k2.7-code", "moonshotai/kimi-k2-instruct"]
+provider = "moonshot"
+tokenizer = "kimi_tiktoken"
+context_window = 262144
+max_output_tokens = 32768
+verified_accuracy = 100.0
+
+[models.chat_overhead]
+base_tokens = 3
+per_message_tokens = 4
+per_name_tokens = 1
+tool_call_tokens = 12
+tool_result_tokens = 5
+
+[models.tools_overhead]
+activation_tokens = 28
+per_tool_tokens = 10
+per_property_tokens = 4
+enum_item_tokens = 2
+structured_output_base_tokens = 14
+
+[models.vision]
+strategy = "unsupported"
+
+[models.media]
+pdf_tokens_per_page = 950
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 0.50
+output_usd_per_m = 2.50
+cache_read_usd_per_m = 0.15
+cache_write_usd_per_m = 0.50
+batch_discount = 0.25

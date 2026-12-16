@@ -410,8 +410,10 @@ pub enum PretokMode {
     Qwen,
     /// Mistral `Tekken` (`o200k` camelCase split, single-digit `\p{N}`, trailing `[\r\n/]*` on punct)
     MistralTekken,
-    /// DeepSeek `V3 / R1` (`\p{N}{1,3}`, isolated CJK blocks, `[ascii_punct][A-Za-z]+`)
+    /// DeepSeek `V3 / V4 / R1` (`\p{N}{1,3}`, isolated CJK/Kana blocks, `[ascii_punct][A-Za-z]+`)
     DeepSeekV3,
+    /// Moonshot AI `Kimi K2 / K2.5 / K3 / K3.1` (`[\p{Han}]+` isolated, `o200k` camelCase + contractions on non-Han)
+    Kimi,
     /// Google `Gemma 2 / 3` & `Gemini` 256k SentencePiece BPE (zero-copy `'▁' -> ' '`, single digits, newline/space runs)
     SentencePiece,
 }
@@ -420,21 +422,24 @@ impl PretokMode {
     #[inline(always)]
     const fn max_digits(self) -> usize {
         match self {
-            Self::OpenAiO200k | Self::Cl100kLlama3 | Self::DeepSeekV3 => 3,
+            Self::OpenAiO200k | Self::Cl100kLlama3 | Self::DeepSeekV3 | Self::Kimi => 3,
             Self::Qwen | Self::MistralTekken | Self::SentencePiece => 1,
         }
     }
 
     #[inline(always)]
     const fn splits_camelcase(self) -> bool {
-        matches!(self, Self::OpenAiO200k | Self::MistralTekken)
+        matches!(
+            self,
+            Self::OpenAiO200k | Self::MistralTekken | Self::Kimi
+        )
     }
 
     #[inline(always)]
     const fn has_contractions(self) -> bool {
         matches!(
             self,
-            Self::OpenAiO200k | Self::Cl100kLlama3 | Self::Qwen
+            Self::OpenAiO200k | Self::Cl100kLlama3 | Self::Qwen | Self::Kimi
         )
     }
 }
@@ -668,7 +673,8 @@ where
         if i + 1 < len && bytes[i + 1].is_ascii_alphabetic() {
             // Note: DeepSeek's `[ascii_punct][A-Za-z]+` does NOT attach trailing contractions,
             // while OpenAI/Llama/Qwen/Mistral `[^\r\n\p{L}\p{N}]?\p{L}+` does!
-            let word_contr = contr && mode == PretokMode::OpenAiO200k;
+            let word_contr =
+                contr && matches!(mode, PretokMode::OpenAiO200k | PretokMode::Kimi);
             i = scan_ascii_word(bytes, i + 1, camel, word_contr);
             on_piece(&bytes[start..i]);
             continue;
@@ -765,7 +771,8 @@ fn is_ascii_punct_or_sym(b: u8) -> bool {
 enum CpKind {
     LetterUpper,
     LetterLowerOrOther,
-    Cjk,
+    Han,
+    Kana,
     Digit,
     Newline,
     Space,
@@ -777,7 +784,10 @@ impl CpKind {
     fn is_any_letter(self, mode: PretokMode) -> bool {
         match self {
             Self::LetterUpper | Self::LetterLowerOrOther => true,
-            Self::Cjk => mode != PretokMode::DeepSeekV3,
+            // In Kimi (`&&[^\p{Han}]`), Kana/Hangul are normal letters, while Han is strictly isolated!
+            Self::Kana => mode != PretokMode::DeepSeekV3,
+            // In both DeepSeekV3 and Kimi, Han ideographs are isolated (`[\p{Han}]+`)!
+            Self::Han => !matches!(mode, PretokMode::DeepSeekV3 | PretokMode::Kimi),
             _ => false,
         }
     }
@@ -832,13 +842,23 @@ fn classify_cp(cp: u32) -> CpKind {
         return CpKind::PunctOrSymbol;
     }
 
-    if (0x3040..=0x30FF).contains(&cp)
-        || (0x3400..=0x4DBF).contains(&cp)
+    // Hiragana & Katakana (isolated in DeepSeekV3, normal `\p{Lo}` letter in Kimi/OpenAI/Qwen/Llama)
+    if (0x3040..=0x30FF).contains(&cp) {
+        return CpKind::Kana;
+    }
+
+    // Unicode `\p{Han}` (CJK Unified Ideographs + Extensions + Compatibility Ideographs)
+    if (0x3400..=0x4DBF).contains(&cp)
         || (0x4E00..=0x9FFF).contains(&cp)
-        || (0xAC00..=0xD7AF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
         || (0x20000..=0x2CEAF).contains(&cp)
     {
-        return CpKind::Cjk;
+        return CpKind::Han;
+    }
+
+    // Hangul Syllables (`\p{Lo}` non-Han letter across all tokenizers!)
+    if (0xAC00..=0xD7AF).contains(&cp) {
+        return CpKind::LetterLowerOrOther;
     }
 
     if cp == 0x00A0 || cp == 0x3000 || (0x2000..=0x200A).contains(&cp) {
@@ -967,15 +987,27 @@ where
                 on_piece(&bytes[start..i]);
             }
 
-            CpKind::Cjk => {
+            CpKind::Han | CpKind::Kana => {
                 let start = i;
-                if mode != PretokMode::DeepSeekV3 {
+                if kind.is_any_letter(mode) {
                     i = scan_unicode_word(bytes, i, kind, w, mode, camel);
-                } else {
+                } else if mode == PretokMode::Kimi {
+                    // Kimi rule 1: `[\p{Han}]+`
                     i += w;
                     while i < len {
                         let (c2, w2) = decode_utf8_at(bytes, i);
-                        if classify_cp(c2) == CpKind::Cjk {
+                        if classify_cp(c2) == CpKind::Han {
+                            i += w2;
+                        } else {
+                            break;
+                        }
+                    }
+                } else {
+                    // DeepSeekV3 rule 2: `[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+`
+                    i += w;
+                    while i < len {
+                        let (c2, w2) = decode_utf8_at(bytes, i);
+                        if matches!(classify_cp(c2), CpKind::Han | CpKind::Kana) {
                             i += w2;
                         } else {
                             break;
@@ -1075,7 +1107,10 @@ fn scan_unicode_word(
         i += w2;
     }
 
-    if mode == PretokMode::OpenAiO200k && i + 1 < len && bytes[i] == b'\'' {
+    if matches!(mode, PretokMode::OpenAiO200k | PretokMode::Kimi)
+        && i + 1 < len
+        && bytes[i] == b'\''
+    {
         if let Some(clen) = match_ascii_contraction(bytes, i) {
             i += clen;
         }

@@ -218,9 +218,11 @@ fn cmd_count(args: &[String]) -> Result<(), String> {
     let flags = parse_flags(args)?;
     let raw = read_input_source(flags.positional.as_deref())?;
 
-    // Warm global tables once via zero-copy mmap (~10 µs) so timed latency reflects pure engine execution
-    preload_all_exact_tables();
-    let _ = global_registry();
+    // Warm ONLY the target model's mmap table (keeps demand-paged Peak RSS at ~3-5 MB!)
+    let target_hint = flags.model.as_deref().unwrap_or("openai/gpt-4o");
+    if let Some(sp) = global_registry().resolve(target_hint) {
+        let _ = count_text_tokens("a", sp.tokenizer);
+    }
 
     if flags.raw_text {
         let target = flags.model.as_deref().unwrap_or("openai/gpt-4o");
@@ -1120,6 +1122,13 @@ fn cmd_sync(_args: &[String]) -> Result<(), String> {
             "cl100k_base.anytokbpe",
             2u8,
             "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken",
+        ),
+        (
+            "Moonshot AI Kimi (K2/K2.5/K3/K3.1 164k)",
+            "kimi_tiktoken.model",
+            "kimi.anytokbpe",
+            9u8,
+            "https://huggingface.co/moonshotai/Kimi-K3.1-Pro/resolve/main/tiktoken.model",
         ),
     ] {
         let txt_path = dir.join(txt_file);

@@ -35,6 +35,7 @@ pub enum TokenizerFamily {
     DeepSeekBpe,
     QwenBpe,
     MistralTekken,
+    KimiTiktoken,
 }
 
 impl TokenizerFamily {
@@ -49,6 +50,7 @@ impl TokenizerFamily {
             Self::DeepSeekBpe => 6,
             Self::QwenBpe => 7,
             Self::MistralTekken => 8,
+            Self::KimiTiktoken => 9,
         }
     }
 
@@ -60,6 +62,7 @@ impl TokenizerFamily {
             Self::QwenBpe => PretokMode::Qwen,
             Self::MistralTekken => PretokMode::MistralTekken,
             Self::DeepSeekBpe => PretokMode::DeepSeekV3,
+            Self::KimiTiktoken => PretokMode::Kimi,
             Self::GeminiSentencePiece => PretokMode::SentencePiece,
         }
     }
@@ -1163,6 +1166,7 @@ static GLOBAL_QWEN_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
 static GLOBAL_LLAMA3_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
 static GLOBAL_MISTRAL_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
 static GLOBAL_GEMMA_SP_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
+static GLOBAL_KIMI_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
 
 pub fn anytok_cache_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache").join("anytok"))
@@ -1263,6 +1267,12 @@ pub fn global_mistral_table() -> Option<&'static FlatRankTable> {
 pub fn global_gemma_sp_table() -> Option<&'static FlatRankTable> {
     GLOBAL_GEMMA_SP_TABLE
         .get_or_init(|| load_or_compile_hf("gemma_sp.anytokbpe", "gemma_sp_tokenizer.json", 4))
+        .as_ref()
+}
+
+pub fn global_kimi_table() -> Option<&'static FlatRankTable> {
+    GLOBAL_KIMI_TABLE
+        .get_or_init(|| load_or_compile_tiktoken("kimi.anytokbpe", "kimi_tiktoken.model", 9))
         .as_ref()
 }
 
@@ -1408,6 +1418,7 @@ pub fn preload_all_exact_tables() {
     let _ = global_llama3_table();
     let _ = global_mistral_table();
     let _ = global_gemma_sp_table();
+    let _ = global_kimi_table();
 }
 
 #[inline]
@@ -1452,6 +1463,11 @@ pub fn count_text_tokens(text: &str, family: TokenizerFamily) -> usize {
         TokenizerFamily::GeminiSentencePiece => {
             if let Some(t) = global_gemma_sp_table() {
                 return count_raw_with_exact_table(bytes, t, PretokMode::SentencePiece);
+            }
+        }
+        TokenizerFamily::KimiTiktoken => {
+            if let Some(t) = global_kimi_table() {
+                return count_raw_with_exact_table(bytes, t, PretokMode::Kimi);
             }
         }
         TokenizerFamily::ClaudeBpe => {
@@ -1582,6 +1598,10 @@ fn adjust_for_tokenizer_family(
         }
         TokenizerFamily::QwenBpe => normalized_o200k * 1.008,
         TokenizerFamily::MistralTekken => normalized_o200k * 1.012,
+        TokenizerFamily::KimiTiktoken => {
+            let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
+            normalized_o200k * (1.005 - 0.08 * non_ascii_ratio).max(0.84)
+        }
     };
 
     scaled.round().max(1.0) as usize
