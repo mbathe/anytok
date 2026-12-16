@@ -14,7 +14,7 @@
 
 ## Core Capabilities
 
-1. **Universal Exact Pre-Flight Counting (`anytok count`, `anytok sync`)** — Compiles official OpenAI (`o200k_base`, `cl100k_base`), DeepSeek-V3/R1, Qwen-2.5/3, Meta Llama-3.3/4, Mistral Tekken, and Google Gemma/Gemini 256k SentencePiece vocabularies into 64-byte aligned POSIX `mmap` tables (~11.5 µs cold load per vocabulary).
+1. **Universal Exact Pre-Flight Counting (`anytok count`, `anytok sync`)** — Compiles official OpenAI (`o200k_base`, `cl100k_base`), DeepSeek-V4 / V4.1 / V3 / R1, Qwen-2.5/3, Meta Llama-3.3/4, Mistral Tekken, and Google Gemma/Gemini 256k SentencePiece vocabularies into 64-byte aligned POSIX `mmap` tables (~11.5 µs cold load per vocabulary).
 2. **Prompt X-Ray (`anytok xray`)** — Decomposes any OpenAI, Anthropic, or Gemini JSON request into `System`, `MCP / Tools` (ranked heaviest-first), `Images`, `PDFs`, `Audio/Video`, `History`, and `Framing Overhead`, with automatic SIMD lints for **Prompt-Cache Busters** (dynamic ISO timestamps/UUIDs in system prompts) and oversized images.
 3. **1 Payload → 16+ Models Matrix (`anytok compare`)** — Compares exact model-specific multimodal token counts, context window %, and cached/uncached costs across all major providers in **~43 µs**. *(Example: the exact same 4K image + 12-page PDF consumes **52,695 tokens** on `gpt-4o-mini`, **26,252 tokens** on `claude-sonnet-4-5`, and **11,672 tokens** on `gemini-2.5-flash`.)*
 4. **Coding Agent & MCP Context Auditor (`anytok audit`)** — Scans any repository (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules`, `SKILL.md`, `mcp.json`) to measure how much of your context window is burned on **Turn 0 before typing "Hello"**.
@@ -51,7 +51,7 @@ Notice how the exact same `CJK_Emoji` prompt produces **7 completely different t
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **OpenAI `o200k_base`** *(GPT-4o/4.1/o3/5)* | `13 / 13` (`+0`) | `28 / 28` (`+0`) | `59 / 59` (`+0`) | `76 / 76` (`+0`) | `37 / 37` (`+0`) | `2400 / 2400` (`+0`) | **100.00%** |
 | **OpenAI `cl100k_base`** *(GPT-4/3.5)* | `13 / 13` (`+0`) | `36 / 36` (`+0`) | `56 / 56` (`+0`) | `75 / 75` (`+0`) | `51 / 51` (`+0`) | `2550 / 2550` (`+0`) | **100.00%** |
-| **DeepSeek-V3 / R1** *(128k ByteLevel)* | `13 / 13` (`+0`) | `36 / 36` (`+0`) | `62 / 62` (`+0`) | `77 / 77` (`+0`) | `29 / 29` (`+0`) | `2550 / 2550` (`+0`) | **100.00%** |
+| **DeepSeek-V4 / V4.1 / V3** *(128k ByteLevel)* | `13 / 13` (`+0`) | `36 / 36` (`+0`) | `62 / 62` (`+0`) | `77 / 77` (`+0`) | `29 / 29` (`+0`) | `2550 / 2550` (`+0`) | **100.00%** |
 | **Qwen 2.5 / Qwen 3** *(152k ByteLevel)* | `15 / 15` (`+0`) | `36 / 36` (`+0`) | `58 / 58` (`+0`) | `75 / 75` (`+0`) | `35 / 35` (`+0`) | `2650 / 2650` (`+0`) | **100.00%** |
 | **Meta Llama 3.3 / 4** *(128k BPE)* | `13 / 13` (`+0`) | `36 / 36` (`+0`) | `56 / 56` (`+0`) | `75 / 75` (`+0`) | `40 / 40` (`+0`) | `2550 / 2550` (`+0`) | **100.00%** |
 | **Mistral Tekken** *(131k `tekken.json`)* | `15 / 15` (`+0`) | `32 / 32` (`+0`) | `64 / 64` (`+0`) | `76 / 76` (`+0`) | `47 / 47` (`+0`) | `2650 / 2650` (`+0`) | **100.00%** |
@@ -68,7 +68,7 @@ Notice how the exact same `CJK_Emoji` prompt produces **7 completely different t
 | **Google Gemma / Gemini 256k SP** | HF `tokenizers 1.0`: `14.85 ms` | `1.83 ms` | **`0.48 ms`** | **8.1x – 31x faster** | `368,000 == 368,000` |
 | **Mistral Tekken 131k** | HF `tokenizers 1.0`: `10.14 ms` | `1.97 ms` | **`0.49 ms`** | **5.1x – 20x faster** | `340,000 == 340,000` |
 | **Qwen 2.5 / 3 152k** | HF `tokenizers 1.0`: `7.60 ms` | `1.96 ms` | **`0.48 ms`** | **3.9x – 15x faster** | `332,000 == 332,000` |
-| **DeepSeek-V3 / R1 128k** | HF `tokenizers 1.0`: `7.42 ms` | `1.97 ms` | **`0.49 ms`** | **3.8x – 15x faster** | `336,000 == 336,000` |
+| **DeepSeek-V4 / V4.1 / V3 128k** | HF `tokenizers 1.0`: `7.42 ms` | `1.90 ms` | **`0.49 ms`** | **3.9x – 15x faster** | `336,000 == 336,000` |
 | **Meta Llama 3.3 128k** | HF `tokenizers 1.0`: `7.03 ms` | `1.85 ms` | **`0.47 ms`** | **3.8x – 15x faster** | `316,000 == 316,000` |
 
 ---

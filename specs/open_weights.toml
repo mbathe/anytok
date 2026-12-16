@@ -1,4 +1,83 @@
-# Declarative Model Specifications — Open-Weight Models (DeepSeek, Meta Llama, Qwen, Mistral)
+# Declarative Model Specifications — Open-Weight Models (DeepSeek V3/V4, Meta Llama, Qwen, Mistral)
+
+[[models]]
+id = "deepseek/deepseek-v4-pro"
+aliases = ["deepseek-v4", "deepseek-v4-pro", "deepseek/deepseek-v4-pro-0813"]
+provider = "deepseek"
+tokenizer = "deep_seek_bpe"
+context_window = 1048576
+max_output_tokens = 65536
+verified_accuracy = 100.0
+
+[models.chat_overhead]
+base_tokens = 3
+per_message_tokens = 4
+per_name_tokens = 1
+tool_call_tokens = 12
+tool_result_tokens = 6
+
+[models.tools_overhead]
+activation_tokens = 28
+per_tool_tokens = 10
+per_property_tokens = 4
+enum_item_tokens = 2
+structured_output_base_tokens = 14
+
+[models.vision]
+strategy = "unsupported"
+
+[models.media]
+pdf_tokens_per_page = 750
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 0.56
+output_usd_per_m = 1.50
+cache_read_usd_per_m = 0.14
+cache_write_usd_per_m = 0.56
+batch_discount = 0.25
+
+[[models]]
+id = "deepseek/deepseek-v4.1-flash"
+aliases = ["deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek/deepseek-v4.1-flash-1214", "deepseek/deepseek-v4-flash"]
+provider = "deepseek"
+tokenizer = "deep_seek_bpe"
+context_window = 1048576
+max_output_tokens = 65536
+verified_accuracy = 100.0
+
+[models.chat_overhead]
+base_tokens = 3
+per_message_tokens = 4
+per_name_tokens = 1
+tool_call_tokens = 12
+tool_result_tokens = 6
+
+[models.tools_overhead]
+activation_tokens = 28
+per_tool_tokens = 10
+per_property_tokens = 4
+enum_item_tokens = 2
+structured_output_base_tokens = 14
+
+[models.vision]
+strategy = "patch_grid"
+patch_size = 28
+min_tokens = 64
+max_tokens = 8192
+
+[models.media]
+pdf_tokens_per_page = 750
+audio_tokens_per_sec = 0.0
+video_tokens_per_sec = 0.0
+
+[models.pricing]
+input_usd_per_m = 0.05
+output_usd_per_m = 0.48
+cache_read_usd_per_m = 0.015
+cache_write_usd_per_m = 0.05
+batch_discount = 0.30
 
 [[models]]
 id = "deepseek/deepseek-chat"

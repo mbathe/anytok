@@ -1142,11 +1142,11 @@ fn cmd_sync(_args: &[String]) -> Result<(), String> {
     // 3..6: Hugging Face `tokenizer.json` (DeepSeek-V3, Qwen-2.5/3, Llama-3.3/4, Google Gemma/Gemini SentencePiece)
     for (label, json_file, bin_file, id, url) in [
         (
-            "DeepSeek-V3 / R1 (128k ByteLevel)",
+            "DeepSeek-V4 / V3 / R1 (128k ByteLevel)",
             "deepseek_v3_tokenizer.json",
             "deepseek_v3.anytokbpe",
             6u8,
-            "https://huggingface.co/deepseek-ai/DeepSeek-V3/resolve/main/tokenizer.json",
+            "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/resolve/main/tokenizer.json",
         ),
         (
             "Qwen 2.5 / Qwen 3 (152k ByteLevel)",
