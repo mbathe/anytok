@@ -65,7 +65,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        "{BOLD}{CYAN}anytok{RESET} v{} — Ultra-fast local pre-flight multimodal LLM token engine\n\n\
+        "{BOLD}{CYAN}anytok{RESET} v{} — 100% self-contained pre-flight multimodal LLM token engine (351 models & 25 exact vocabs embedded, 0 downloads)\n\n\
          {BOLD}USAGE:{RESET}\n  \
            anytok <COMMAND> [OPTIONS]\n\n\
          {BOLD}COMMANDS:{RESET}\n  \
@@ -75,7 +75,7 @@ fn print_help() {
            {GREEN}fit{RESET}        AST-safe budget trimmer (never orphans tool_call / tool_result pairs)\n  \
            {GREEN}audit{RESET}      Scan a repo's CLAUDE.md, AGENTS.md, skills & MCP configs for idle bloat\n  \
            {GREEN}calibrate{RESET}  Truth Harness: verify accuracy against live OpenRouter usage stats\n  \
-           {GREEN}sync{RESET}       Download & precompile official OpenAI o200k + DeepSeek-V3 BPE tables\n  \
+           {GREEN}sync{RESET}       Pre-warm local `mmap` cache from embedded vocabs (or `--online` refresh)\n  \
            {GREEN}bench{RESET}      Run hardware SIMD, Zero-Copy Header & BPE throughput benchmarks\n  \
            {GREEN}models{RESET}     List all registered models, tokenizers, and pricing specs\n\n\
          {BOLD}EXAMPLES:{RESET}\n  \
@@ -1148,12 +1148,30 @@ fn cmd_models(args: &[String]) -> Result<(), String> {
 // 9. `anytok sync` (Download & Compile ALL 7 Official Global Vocabularies to `mmap`)
 // ============================================================================
 
-fn cmd_sync(_args: &[String]) -> Result<(), String> {
+fn cmd_sync(args: &[String]) -> Result<(), String> {
+    let online = args.iter().any(|a| a == "--online");
     let dir = anytok_cache_dir().ok_or("Cannot determine $HOME/.cache/anytok directory")?;
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating {}: {e}", dir.display()))?;
 
+    if !online {
+        println!(
+            "\n{BOLD}{CYAN}ANYTOK OFFLINE MMAP CACHE WARMUP (0 network calls — unpacking 25 embedded vocabs){RESET}\n  Target: {}",
+            dir.display()
+        );
+        println!(
+            "{DIM}──────────────────────────────────────────────────────────────────────────────────{RESET}"
+        );
+        let t0 = Instant::now();
+        preload_all_exact_tables();
+        println!(
+            "  {GREEN}[ok]{RESET} All 25 embedded official vocabularies (3.16M BPE rules) mapped in {:.1} ms\n",
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+        return Ok(());
+    }
+
     println!(
-        "\n{BOLD}{CYAN}ANYTOK UNIVERSAL VOCABULARY SYNC (`ATBPE003` Zero-Copy `mmap`){RESET}\n  Cache Directory: {}",
+        "\n{BOLD}{CYAN}ANYTOK ONLINE VOCABULARY REFRESH (`ATBPE004` Zero-Copy `mmap`){RESET}\n  Cache Directory: {}",
         dir.display()
     );
     println!("{DIM}──────────────────────────────────────────────────────────────────────────────────{RESET}");

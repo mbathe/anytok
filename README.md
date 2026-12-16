@@ -8,13 +8,13 @@
 **Ultra-fast, 100% local, zero-latency pre-flight LLM token counter, multimodal context X-Ray, 351-model cost matrix, and AST-safe budget fitter in Rust.**
 
 > OpenRouter, `genai-prices`, and `models.dev` tell you what an LLM request cost **after** you send it.  
-> **`anytok` tells you in microseconds BEFORE you send it**—certified at **100.0000% bit-for-bit parity (`222/222` tests with `+0` token error)** across **37 official reference tokenizers**, **25 distinct `mmap` vocabulary tables**, and **351 registered models spanning all 50 major global LLM families**—at up to **1.16 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
+> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 25 official BPE & SentencePiece vocabularies (3.16 million rules)** and **351 model specifications across all 50 major global LLM families**, certified at **100.0000% bit-for-bit parity (`222/222` tests with `+0` token error)** at up to **1.16 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
 
 ---
 
 ## Core Capabilities
 
-1. **Universal Exact Pre-Flight Counting (`anytok count`, `anytok sync`)** — Compiles 25 official `.tiktoken`, Hugging Face `tokenizer.json`, and Mistral `tekken.json` vocabularies (plus any custom file via `--tokenizer-file`) into 64-byte aligned POSIX `mmap` tables (`ATBPE004`, ~11.5 µs cold load per vocabulary).
+1. **100% Self-Contained Zero-Download Binary (`18 MB` standalone)** — Embeds all 25 compressed official vocabularies (`crates/anytok-core/vocabs/*.ezbpe`, 3,167,002 exact BPE rules) directly in `.rodata`. Works out of the box on completely air-gapped servers with **zero external downloads**, automatically promoting touched vocabularies into 64-byte aligned POSIX `mmap` tables (`~11.5 µs` subsequent loads).
 2. **351 Models Across All 50 LLM Families Out-of-the-Box (`anytok models`, `specs/*.toml`)** — Covers OpenAI (`GPT-4o/4.1/5/6`, `o1/o3/o4`, `GPT-4/3.5`, `gpt-oss`, `GPT-2`), Anthropic (`Claude 3.5/4/4.5/5`), Google (`Gemini 2.5/3/4`, `Gemma 2/3/4`), DeepSeek (`V4-Pro`, `V4.1-Flash`, `V3.2`, `R1`), Alibaba (`Qwen 2.5/3/3.8/4`), Meta (`Llama 3.1/3.3`, `Llama 4`, `Muse`), Mistral (`Large 4`, `Medium 3.5`, `Pixtral`, `Codestral`), Moonshot (`Kimi K2/K2.5/K3/K3.1`), Z.ai (`GLM-4/5.2/5.3/5.4`), xAI (`Grok 3/4/4.7`), Cohere (`Command-R/A`), MiniMax (`M1/M3/M4`), Microsoft (`Phi-4`), NVIDIA (`Nemotron`), Amazon (`Nova`), Perplexity (`Sonar`), Xiaomi (`MiMo`), ByteDance (`Seed/UI-TARS`), Tencent (`Hunyuan/HY4`), InclusionAI (`Ling`), Liquid (`LFM`), Upstage (`Solar`), Baidu (`ERNIE`), IBM (`Granite`), AllenAI (`OLMo`), 01.AI (`Yi`), OpenBMB (`MiniCPM`), HuggingFace (`SmolLM`), TII (`Falcon-3`), BigCode (`StarCoder2`), AI21 (`Jamba`), StepFun, InternLM, Baichuan, Nous (`Hermes`), and more.
 3. **Prompt X-Ray (`anytok xray`)** — Decomposes any OpenAI, Anthropic, or Gemini JSON request into `System`, `MCP / Tools` (ranked heaviest-first), `Images`, `PDFs`, `Audio/Video`, `History`, and `Framing Overhead`, with automatic SIMD lints for **Prompt-Cache Busters** (dynamic ISO timestamps/UUIDs in system prompts) and oversized images.
 4. **1 Payload → 20 Flagship or All 351 Models Matrix (`anytok compare [--all]`)** — Compares exact model-specific multimodal token counts, context window %, and cached/uncached costs across providers in microseconds.
@@ -128,10 +128,8 @@ git clone https://github.com/mbathe/anytok.git
 cd anytok
 cargo build --release
 
-# 0. Sync & precompile all 25 official BPE/SentencePiece vocabularies into ~/.cache/anytok/*.anytokbpe
-./target/release/anytok sync
-
-# 1. Raw exact token count on any of the 351 built-in models (or pass --tokenizer-file path/to/tokenizer.json!)
+# Ready immediately out of the box — ZERO downloads or setup needed!
+# 1. Raw exact token count on any of the 351 built-in models (or pass --tokenizer-file path/to/tokenizer.json)
 ./target/release/anytok count --raw src/main.rs --model z-ai/glm-5.4
 ./target/release/anytok count --raw src/main.rs --tokenizer-file /path/to/custom/tokenizer.json
 

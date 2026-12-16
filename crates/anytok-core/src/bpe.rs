@@ -146,6 +146,39 @@ impl TokenizerFamily {
             Self::LingBpe => Some(("ling.anytokbpe", "ling_tokenizer.json", false)),
         }
     }
+
+    /// Returns the 100% self-contained compressed `.ezbpe` official vocabulary embedded
+    /// directly inside the binary's `.rodata` segment (zero external downloads ever required!).
+    pub const fn embedded_ezbpe(self) -> Option<&'static [u8]> {
+        match self {
+            Self::O200kBase => Some(include_bytes!("../vocabs/o200k_base.ezbpe")),
+            Self::Cl100kBase => Some(include_bytes!("../vocabs/cl100k_base.ezbpe")),
+            Self::ClaudeBpe => None,
+            Self::GeminiSentencePiece => Some(include_bytes!("../vocabs/gemma_sp.ezbpe")),
+            Self::Llama3Bpe => Some(include_bytes!("../vocabs/llama3.ezbpe")),
+            Self::Llama4Bpe => Some(include_bytes!("../vocabs/llama4.ezbpe")),
+            Self::DeepSeekBpe => Some(include_bytes!("../vocabs/deepseek_v3.ezbpe")),
+            Self::QwenBpe => Some(include_bytes!("../vocabs/qwen.ezbpe")),
+            Self::MistralTekken => Some(include_bytes!("../vocabs/mistral_tekken.ezbpe")),
+            Self::KimiTiktoken => Some(include_bytes!("../vocabs/kimi.ezbpe")),
+            Self::Gpt2R50k => Some(include_bytes!("../vocabs/gpt2.ezbpe")),
+            Self::GlmBpe => Some(include_bytes!("../vocabs/glm5.ezbpe")),
+            Self::CohereBpe => Some(include_bytes!("../vocabs/cohere.ezbpe")),
+            Self::MiniMaxBpe => Some(include_bytes!("../vocabs/minimax.ezbpe")),
+            Self::GrokSentencePiece => Some(include_bytes!("../vocabs/grok.ezbpe")),
+            Self::GraniteBpe => Some(include_bytes!("../vocabs/granite.ezbpe")),
+            Self::StarCoderBpe => Some(include_bytes!("../vocabs/starcoder2.ezbpe")),
+            Self::SmolLmBpe => Some(include_bytes!("../vocabs/smollm2.ezbpe")),
+            Self::Falcon3Bpe => Some(include_bytes!("../vocabs/falcon3.ezbpe")),
+            Self::YiSentencePiece => Some(include_bytes!("../vocabs/yi15.ezbpe")),
+            Self::ErnieSentencePiece => Some(include_bytes!("../vocabs/ernie45.ezbpe")),
+            Self::SolarSentencePiece => Some(include_bytes!("../vocabs/solar_pro.ezbpe")),
+            Self::HunyuanBpe => Some(include_bytes!("../vocabs/hunyuan.ezbpe")),
+            Self::LfmBpe => Some(include_bytes!("../vocabs/lfm2.ezbpe")),
+            Self::MiniCpmBpe => Some(include_bytes!("../vocabs/minicpm5.ezbpe")),
+            Self::LingBpe => Some(include_bytes!("../vocabs/ling.ezbpe")),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -597,6 +630,43 @@ impl FlatRankTable {
         Self::from_hf_tokenizer_json_str(&raw, table_id)
     }
 
+    /// Decompresses an embedded `.ezbpe` binary vocabulary directly from `.rodata` in pure Rust!
+    pub fn from_ezbpe_bytes(compressed: &[u8]) -> Result<Self, String> {
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(compressed)
+            .map_err(|e| format!("Failed decompressing embedded .ezbpe vocabulary: {e:?}"))?;
+        if raw.len() < 17 || &raw[0..6] != b"EZBP01" {
+            return Err("Invalid EZBP01 header in embedded vocabulary".to_string());
+        }
+        let table_id = raw[6];
+        let flags = raw[7];
+        let detected_mode = PretokMode::from_u8(raw[8]);
+        let entry_count = u32::from_le_bytes(raw[9..13].try_into().unwrap()) as usize;
+        let slab_len = u32::from_le_bytes(raw[13..17].try_into().unwrap()) as usize;
+
+        let is_exact_vocab = (flags & FLAG_EXACT_VOCAB) != 0;
+        let is_char_level_sp = (flags & FLAG_CHAR_LEVEL_SP) != 0;
+
+        let mut table =
+            Self::with_capacity(entry_count, slab_len + 64, is_exact_vocab, is_char_level_sp, table_id);
+        table.detected_mode = detected_mode;
+
+        let mut p = 17usize;
+        let mut cur_rank = 0u32;
+        for _ in 0..entry_count {
+            let (delta_r, next_p) = read_leb128_u32(&raw, p)?;
+            cur_rank = cur_rank.saturating_add(delta_r);
+            let (tok_len, next_p2) = read_leb128_u32(&raw, next_p)?;
+            let tlen = tok_len as usize;
+            let end_p = next_p2 + tlen;
+            if end_p > raw.len() {
+                return Err("Truncated EZBP01 stream".to_string());
+            }
+            table.insert(&raw[next_p2..end_p], cur_rank);
+            p = end_p;
+        }
+        Ok(table)
+    }
+
     // ========================================================================
     // Zero-Deserialization 64-Byte Aligned `mmap` Binary Cache (`ATBPE003`)
     // ========================================================================
@@ -752,6 +822,24 @@ fn parse_sp_hex_byte_token(s: &str) -> Option<u8> {
         u8::from_str_radix(&s[3..5], 16).ok()
     } else {
         None
+    }
+}
+
+#[inline(always)]
+fn read_leb128_u32(buf: &[u8], mut pos: usize) -> Result<(u32, usize), String> {
+    let mut val = 0u32;
+    let mut shift = 0u32;
+    loop {
+        if pos >= buf.len() {
+            return Err("Unexpected EOF in LEB128 varint".to_string());
+        }
+        let b = unsafe { *buf.get_unchecked(pos) };
+        pos += 1;
+        val |= ((b & 0x7F) as u32) << shift;
+        if (b & 0x80) == 0 {
+            return Ok((val, pos));
+        }
+        shift += 7;
     }
 }
 
@@ -1302,28 +1390,50 @@ pub fn default_tiktoken_cache_path() -> Option<PathBuf> {
 
 fn load_or_compile_family_table(family: TokenizerFamily) -> Option<FlatRankTable> {
     let (bin_name, src_name, is_tiktoken) = family.cache_files()?;
-    let dir = anytok_cache_dir()?;
-    let bin = dir.join(bin_name);
-    if let Some(t) = FlatRankTable::load_binary_cache(&bin) {
-        return Some(t);
-    }
-    let src = dir.join(src_name);
-    if src.exists() {
-        let compiled = if is_tiktoken {
-            let mut t = FlatRankTable::from_tiktoken_file(&src, family.id()).ok()?;
-            t.detected_mode = family.pretok_mode();
-            t
-        } else if family == TokenizerFamily::MistralTekken && src_name.ends_with("tekken.json") {
-            FlatRankTable::from_mistral_tekken_json_file(&src, family.id()).ok()?
-        } else {
-            FlatRankTable::from_hf_tokenizer_json_file(&src, family.id()).ok()?
-        };
-        if compiled.entry_count() > 1_000 {
-            let _ = compiled.save_binary_cache(&bin);
-            return FlatRankTable::load_binary_cache(&bin).or(Some(compiled));
+
+    // 1. Zero-copy POSIX `mmap` fast-path (~11.5 µs) if local `.anytokbpe` cache exists
+    if let Some(dir) = anytok_cache_dir() {
+        let bin = dir.join(bin_name);
+        if let Some(t) = FlatRankTable::load_binary_cache(&bin) {
+            return Some(t);
+        }
+
+        // 2. Optional user-supplied custom source override in `~/.cache/anytok/`
+        let src = dir.join(src_name);
+        if src.exists() {
+            let compiled = if is_tiktoken {
+                let mut t = FlatRankTable::from_tiktoken_file(&src, family.id()).ok()?;
+                t.detected_mode = family.pretok_mode();
+                t
+            } else if family == TokenizerFamily::MistralTekken && src_name.ends_with("tekken.json")
+            {
+                FlatRankTable::from_mistral_tekken_json_file(&src, family.id()).ok()?
+            } else {
+                FlatRankTable::from_hf_tokenizer_json_file(&src, family.id()).ok()?
+            };
+            if compiled.entry_count() > 1_000 {
+                let _ = compiled.save_binary_cache(&bin);
+                return FlatRankTable::load_binary_cache(&bin).or(Some(compiled));
+            }
         }
     }
-    // Cross-family exact equivalence fallback (e.g. Llama4 / MiniMax -> o200k if not separately synced)
+
+    // 3. 100% Self-Contained Embedded `.ezbpe` Vocabulary (Zero downloads, 100% air-gapped!)
+    //    Automatically promotes to local `.anytokbpe` `mmap` cache if `$HOME/.cache/anytok` is writable!
+    if let Some(ez_bytes) = family.embedded_ezbpe()
+        && let Ok(tbl) = FlatRankTable::from_ezbpe_bytes(ez_bytes)
+    {
+        if let Some(dir) = anytok_cache_dir() {
+            let bin = dir.join(bin_name);
+            if tbl.save_binary_cache(&bin).is_ok()
+                && let Some(mapped) = FlatRankTable::load_binary_cache(&bin)
+            {
+                return Some(mapped);
+            }
+        }
+        return Some(tbl);
+    }
+
     None
 }
 
