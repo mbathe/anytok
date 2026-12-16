@@ -163,7 +163,7 @@ pub struct ModelRegistry {
 impl ModelRegistry {
     pub fn embedded() -> Self {
         let mut reg = Self {
-            models: Vec::with_capacity(24),
+            models: Vec::with_capacity(384),
             lookup: FxHashMap::default(),
         };
 
@@ -172,6 +172,7 @@ impl ModelRegistry {
             include_str!("../../../specs/anthropic.toml"),
             include_str!("../../../specs/google.toml"),
             include_str!("../../../specs/open_weights.toml"),
+            include_str!("../../../specs/catalog_50_families.toml"),
         ] {
             reg.load_toml_str(raw_toml)
                 .expect("Embedded model TOML specification must be valid");
@@ -196,7 +197,10 @@ impl ModelRegistry {
     }
 
     pub fn register(&mut self, spec: ModelSpec) {
-        let idx = if let Some(&existing) = self.lookup.get(&spec.id.to_ascii_lowercase()) {
+        let key = spec.id.to_ascii_lowercase();
+        let idx = if let Some(&existing) = self.lookup.get(&key)
+            && self.models[existing].id.eq_ignore_ascii_case(&spec.id)
+        {
             self.models[existing] = spec.clone();
             existing
         } else {
@@ -205,12 +209,17 @@ impl ModelRegistry {
             i
         };
 
-        self.lookup.insert(spec.id.to_ascii_lowercase(), idx);
+        // Primary ID always wins in `lookup`
+        self.lookup.insert(key, idx);
         if let Some((_, short)) = spec.id.split_once('/') {
-            self.lookup.insert(short.to_ascii_lowercase(), idx);
+            self.lookup
+                .entry(short.to_ascii_lowercase())
+                .or_insert(idx);
         }
         for alias in &spec.aliases {
-            self.lookup.insert(alias.to_ascii_lowercase(), idx);
+            self.lookup
+                .entry(alias.to_ascii_lowercase())
+                .or_insert(idx);
         }
     }
 

@@ -157,7 +157,7 @@ batch_discount = 0.0
 
 [[models]]
 id = "meta-llama/llama-3.3-70b-instruct"
-aliases = ["llama-3.3-70b", "llama-3.3-70b-instruct", "meta-llama/llama-4-maverick"]
+aliases = ["llama-3.3-70b", "llama-3.3-70b-instruct", "llama-3.1-70b", "llama-3.1-8b"]
 provider = "meta"
 tokenizer = "llama3_bpe"
 context_window = 131072

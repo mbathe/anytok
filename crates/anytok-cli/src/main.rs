@@ -11,7 +11,7 @@ use std::time::Instant;
 use anytok_core::{
     CompatibilityStatus, CostOptions, FitOptions, FlatRankTable, NormalizedPayload,
     TokenizerFamily, WarningSeverity,
-    bpe::{anytok_cache_dir, preload_all_exact_tables},
+    bpe::{anytok_cache_dir, count_text_with_exact_table, preload_all_exact_tables},
     compare, count, count_text_tokens, fit_json_payload, global_bpe_table, global_registry,
     inspect_image_base64_or_data_uri,
     simd::{is_pure_ascii_simd, scan_text_stats},
@@ -96,10 +96,12 @@ struct CliFlags {
     max_tokens: Option<usize>,
     max_cost: Option<f64>,
     out_file: Option<String>,
+    tokenizer_file: Option<String>,
     json_out: bool,
     batch: bool,
     dry_run: bool,
     raw_text: bool,
+    all_models: bool,
 }
 
 fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
@@ -111,10 +113,12 @@ fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
         max_tokens: None,
         max_cost: None,
         out_file: None,
+        tokenizer_file: None,
         json_out: false,
         batch: false,
         dry_run: false,
         raw_text: false,
+        all_models: false,
     };
 
     let mut i = 0usize;
@@ -158,10 +162,19 @@ fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
                 i += 1;
                 flags.out_file = Some(args.get(i).ok_or("Missing value for --out")?.clone());
             }
+            "--tokenizer-file" => {
+                i += 1;
+                flags.tokenizer_file = Some(
+                    args.get(i)
+                        .ok_or("Missing value for --tokenizer-file")?
+                        .clone(),
+                );
+            }
             "--json" => flags.json_out = true,
             "--batch" => flags.batch = true,
             "--dry-run" => flags.dry_run = true,
             "--raw" => flags.raw_text = true,
+            "--all" => flags.all_models = true,
             s if s.starts_with('-') && s != "-" => {
                 return Err(format!("Unknown flag '{s}'"));
             }
@@ -218,7 +231,41 @@ fn cmd_count(args: &[String]) -> Result<(), String> {
     let flags = parse_flags(args)?;
     let raw = read_input_source(flags.positional.as_deref())?;
 
-    // Warm ONLY the target model's mmap table (keeps demand-paged Peak RSS at ~3-5 MB!)
+    if let Some(tok_path_str) = flags.tokenizer_file.as_deref() {
+        let p = Path::new(tok_path_str);
+        let tbl = if tok_path_str.ends_with(".tiktoken") || tok_path_str.ends_with(".model") {
+            FlatRankTable::from_tiktoken_file(p, 30)?
+        } else if tok_path_str.ends_with("tekken.json") {
+            FlatRankTable::from_mistral_tekken_json_file(p, 30)?
+        } else {
+            FlatRankTable::from_hf_tokenizer_json_file(p, 30)?
+        };
+        let t0 = Instant::now();
+        let raw_tok = count_text_with_exact_table(&raw, &tbl);
+        let elapsed = t0.elapsed();
+        if flags.json_out {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "tokenizer_file": tok_path_str,
+                    "raw_tokens": raw_tok,
+                    "elapsed_us": elapsed.as_secs_f64() * 1_000_000.0
+                }))
+                .unwrap()
+            );
+        } else {
+            println!(
+                "{BOLD}{CYAN}Tokenizer:{RESET} {}  {DIM}({:.1} µs){RESET}\n\
+                 {BOLD}Raw Tokens:{RESET} {GREEN}{BOLD}{}{RESET}",
+                tok_path_str,
+                elapsed.as_secs_f64() * 1_000_000.0,
+                format_num(raw_tok)
+            );
+        }
+        return Ok(());
+    }
+
+    // Warm ONLY the target model's mmap table (keeps demand-paged Peak RSS at ~13 MB!)
     let target_hint = flags.model.as_deref().unwrap_or("openai/gpt-4o");
     if let Some(sp) = global_registry().resolve(target_hint) {
         let _ = count_text_tokens("a", sp.tokenizer);
@@ -436,12 +483,16 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
     let _ = global_bpe_table();
     let _ = global_registry();
 
-    let model_list: Option<Vec<String>> = flags.models_csv.map(|csv| {
-        csv.split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect()
-    });
+    let model_list: Option<Vec<String>> = if flags.all_models {
+        Some(vec!["*".to_string()])
+    } else {
+        flags.models_csv.map(|csv| {
+            csv.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+    };
 
     let t0 = Instant::now();
     let payload = parse_normalized(&raw);
@@ -1148,7 +1199,7 @@ fn cmd_sync(_args: &[String]) -> Result<(), String> {
         );
     }
 
-    // 3..6: Hugging Face `tokenizer.json` (DeepSeek-V3, Qwen-2.5/3, Llama-3.3/4, Google Gemma/Gemini SentencePiece)
+    // 3..24: Hugging Face `tokenizer.json` covering all major global LLM families!
     for (label, json_file, bin_file, id, url) in [
         (
             "DeepSeek-V4 / V3 / R1 (128k ByteLevel)",
@@ -1158,18 +1209,25 @@ fn cmd_sync(_args: &[String]) -> Result<(), String> {
             "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/resolve/main/tokenizer.json",
         ),
         (
-            "Qwen 2.5 / Qwen 3 (152k ByteLevel)",
+            "Qwen 2.5 / 3 / 4 & MiMo & Seed (152k)",
             "qwen_tokenizer.json",
             "qwen.anytokbpe",
             7u8,
             "https://huggingface.co/Qwen/Qwen2.5-72B-Instruct/resolve/main/tokenizer.json",
         ),
         (
-            "Meta Llama 3 / 3.3 / 4 (128k BPE)",
+            "Meta Llama 3 / 3.3 & Nemotron (128k)",
             "llama3_tokenizer.json",
             "llama3.anytokbpe",
             5u8,
             "https://huggingface.co/unsloth/Llama-3.3-70B-Instruct/resolve/main/tokenizer.json",
+        ),
+        (
+            "Meta Llama 4 Scout / Maverick (200k)",
+            "llama4_tokenizer.json",
+            "llama4.anytokbpe",
+            11u8,
+            "https://huggingface.co/unsloth/Llama-4-Scout-17B-16E-Instruct/resolve/main/tokenizer.json",
         ),
         (
             "Google Gemma / Gemini (256k SP-BPE)",
@@ -1177,6 +1235,118 @@ fn cmd_sync(_args: &[String]) -> Result<(), String> {
             "gemma_sp.anytokbpe",
             4u8,
             "https://huggingface.co/unsloth/gemma-2-9b-it/resolve/main/tokenizer.json",
+        ),
+        (
+            "Z.ai / Zhipu GLM-5 / GLM-4 (155k BPE)",
+            "glm5_tokenizer.json",
+            "glm5.anytokbpe",
+            12u8,
+            "https://huggingface.co/zai-org/GLM-5.2/resolve/main/tokenizer.json",
+        ),
+        (
+            "Cohere Command-R / Command-A (255k)",
+            "cohere_tokenizer.json",
+            "cohere.anytokbpe",
+            13u8,
+            "https://huggingface.co/Xenova/c4ai-command-r-v01-tokenizer/resolve/main/tokenizer.json",
+        ),
+        (
+            "MiniMax M1 / M3 / M4 (200k BPE)",
+            "minimax_tokenizer.json",
+            "minimax.anytokbpe",
+            14u8,
+            "https://huggingface.co/MiniMaxAI/MiniMax-M1-80k/resolve/main/tokenizer.json",
+        ),
+        (
+            "xAI Grok SentencePiece (131k SP-Prepend)",
+            "grok_tokenizer.json",
+            "grok.anytokbpe",
+            15u8,
+            "https://huggingface.co/Xenova/grok-1-tokenizer/resolve/main/tokenizer.json",
+        ),
+        (
+            "OpenAI GPT-2 / r50k_base (50k ByteLevel)",
+            "gpt2_tokenizer.json",
+            "gpt2.anytokbpe",
+            10u8,
+            "https://huggingface.co/openai-community/gpt2/resolve/main/tokenizer.json",
+        ),
+        (
+            "IBM Granite 3.2 / 3.3 / 4.0 (49k BPE)",
+            "granite_tokenizer.json",
+            "granite.anytokbpe",
+            16u8,
+            "https://huggingface.co/ibm-granite/granite-3.2-8b-instruct/resolve/main/tokenizer.json",
+        ),
+        (
+            "BigCode StarCoder2 (49k Code BPE)",
+            "starcoder2_tokenizer.json",
+            "starcoder2.anytokbpe",
+            17u8,
+            "https://huggingface.co/bigcode/starcoder2-7b/resolve/main/tokenizer.json",
+        ),
+        (
+            "HuggingFace SmolLM2 / SmolLM3 (49k)",
+            "smollm2_tokenizer.json",
+            "smollm2.anytokbpe",
+            18u8,
+            "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct/resolve/main/tokenizer.json",
+        ),
+        (
+            "TII Falcon-3 / Falcon-H1 (131k BPE)",
+            "falcon3_tokenizer.json",
+            "falcon3.anytokbpe",
+            19u8,
+            "https://huggingface.co/tiiuae/Falcon3-7B-Instruct/resolve/main/tokenizer.json",
+        ),
+        (
+            "01.AI Yi-1.5 / Yi-Lightning (64k SP)",
+            "yi15_tokenizer.json",
+            "yi15.anytokbpe",
+            20u8,
+            "https://huggingface.co/01-ai/Yi-1.5-9B-Chat/resolve/main/tokenizer.json",
+        ),
+        (
+            "Baidu ERNIE-4.5 / 5.5 (100k SP-BPE)",
+            "ernie45_tokenizer.json",
+            "ernie45.anytokbpe",
+            21u8,
+            "https://huggingface.co/baidu/ERNIE-4.5-0.3B-PT/resolve/main/tokenizer.json",
+        ),
+        (
+            "Upstage Solar-Pro / Solar-4 (32k SP)",
+            "solar_pro_tokenizer.json",
+            "solar_pro.anytokbpe",
+            22u8,
+            "https://huggingface.co/upstage/solar-pro-preview-instruct/resolve/main/tokenizer.json",
+        ),
+        (
+            "Tencent Hunyuan / HY4 (128k BPE)",
+            "hunyuan_tokenizer.json",
+            "hunyuan.anytokbpe",
+            23u8,
+            "https://huggingface.co/tencent/Hunyuan-A13B-Instruct/resolve/main/tokenizer.json",
+        ),
+        (
+            "Liquid AI LFM-2 / 2.5 / 3 (64k BPE)",
+            "lfm2_tokenizer.json",
+            "lfm2.anytokbpe",
+            24u8,
+            "https://huggingface.co/LiquidAI/LFM2-1.2B/resolve/main/tokenizer.json",
+        ),
+        (
+            "OpenBMB MiniCPM-5 / MiniCPM-V (130k)",
+            "minicpm5_tokenizer.json",
+            "minicpm5.anytokbpe",
+            25u8,
+            "https://huggingface.co/openbmb/MiniCPM5-2B/resolve/main/tokenizer.json",
+        ),
+        (
+            "InclusionAI Ant Group Ling (126k BPE)",
+            "ling_tokenizer.json",
+            "ling.anytokbpe",
+            26u8,
+            "https://huggingface.co/inclusionAI/Ling-lite/resolve/main/tokenizer.json",
         ),
     ] {
         let json_path = dir.join(json_file);

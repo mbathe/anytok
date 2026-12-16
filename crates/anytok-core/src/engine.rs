@@ -528,10 +528,11 @@ pub fn compare(
 ) -> Vec<ModelComparisonRow> {
     let reg = global_registry();
     let target_specs: Vec<&ModelSpec> = match models {
+        Some(names) if names.len() == 1 && names[0] == "*" => reg.all_models().iter().collect(),
         Some(names) if !names.is_empty() => {
             names.iter().filter_map(|n| reg.resolve(n)).collect()
         }
-        _ => reg.all_models().iter().collect(),
+        _ => reg.all_models().iter().take(20).collect(),
     };
 
     let mut rows: Vec<ModelComparisonRow> = target_specs

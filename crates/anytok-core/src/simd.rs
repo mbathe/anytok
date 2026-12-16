@@ -401,29 +401,60 @@ pub fn detect_cache_busters(text: &str) -> Vec<CacheBusterKind> {
 
 /// Pre-tokenization modes matching all 6 global tokenizer regex / SentencePiece grammars!
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum PretokMode {
-    /// OpenAI `o200k_base` (camelCase split `Ll -> Lu`, 1..=3 digits, trailing contractions)
-    OpenAiO200k,
-    /// OpenAI `cl100k_base` & Meta `Llama-3 / 3.3 / 4` (`\p{L}+` without camelCase split, 1..=3 digits, contractions)
-    Cl100kLlama3,
-    /// Alibaba `Qwen 2.5 / Qwen 3` (`\p{L}+` without camelCase split, single-digit `\p{N}`, contractions)
-    Qwen,
+    /// OpenAI `o200k_base`, `gpt-oss`, `Llama-4`, `MiniMax` (camelCase split `Ll -> Lu`, 1..=3 digits, trailing contractions)
+    OpenAiO200k = 0,
+    /// OpenAI `cl100k_base`, `Llama-3`, `GLM-5`, `Phi-4`, `OLMo-2`, `LFM-2`, `MiniCPM-5` (`\p{L}+`, 1..=3 digits, contractions)
+    Cl100kLlama3 = 1,
+    /// Alibaba `Qwen 2.5/3/4`, `MiMo`, `Seed`, `Hunyuan`, `Ling` (`\p{L}+`, single-digit `\p{N}`, contractions)
+    Qwen = 2,
     /// Mistral `Tekken` (`o200k` camelCase split, single-digit `\p{N}`, trailing `[\r\n/]*` on punct)
-    MistralTekken,
+    MistralTekken = 3,
     /// DeepSeek `V3 / V4 / R1` (`\p{N}{1,3}`, isolated CJK/Kana blocks, `[ascii_punct][A-Za-z]+`)
-    DeepSeekV3,
+    DeepSeekV3 = 4,
     /// Moonshot AI `Kimi K2 / K2.5 / K3 / K3.1` (`[\p{Han}]+` isolated, `o200k` camelCase + contractions on non-Han)
-    Kimi,
-    /// Google `Gemma 2 / 3` & `Gemini` 256k SentencePiece BPE (zero-copy `'▁' -> ' '`, single digits, newline/space runs)
-    SentencePiece,
+    Kimi = 5,
+    /// Google `Gemma 2/3/4`, `Gemini`, `Yi-1.5`, `Baidu ERNIE-4.5` SentencePiece BPE (no leading prepend `'▁'`)
+    SentencePiece = 6,
+    /// `Grok` & `Upstage Solar` SentencePiece BPE (`Prepend("▁")` + `Replace(" ", "▁")`)
+    SentencePiecePrepend = 7,
+    /// Classic `GPT-2` & `IBM Granite` ByteLevel (` ?\p{L}+ |  ?\p{N}+ |  ?[^\s\p{L}\p{N}]+ | \s+(?!\S) | \s+`)
+    Gpt2ByteLevel = 8,
+    /// `Cohere Command`, `StarCoder2`, `SmolLM2` (`Digits(individual_digits=true)` + `Gpt2ByteLevel`)
+    Gpt2SingleDigit = 9,
+    /// `TII Falcon-3` (`Punctuation(Contiguous)` + `Gpt2ByteLevel` + `Digits(individual_digits=true)`)
+    Falcon3 = 10,
 }
 
 impl PretokMode {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::OpenAiO200k,
+            1 => Self::Cl100kLlama3,
+            2 => Self::Qwen,
+            3 => Self::MistralTekken,
+            4 => Self::DeepSeekV3,
+            5 => Self::Kimi,
+            6 => Self::SentencePiece,
+            7 => Self::SentencePiecePrepend,
+            8 => Self::Gpt2ByteLevel,
+            9 => Self::Gpt2SingleDigit,
+            10 => Self::Falcon3,
+            _ => Self::OpenAiO200k,
+        }
+    }
     #[inline(always)]
     const fn max_digits(self) -> usize {
         match self {
             Self::OpenAiO200k | Self::Cl100kLlama3 | Self::DeepSeekV3 | Self::Kimi => 3,
-            Self::Qwen | Self::MistralTekken | Self::SentencePiece => 1,
+            Self::Gpt2ByteLevel => usize::MAX,
+            Self::Qwen
+            | Self::MistralTekken
+            | Self::SentencePiece
+            | Self::SentencePiecePrepend
+            | Self::Gpt2SingleDigit
+            | Self::Falcon3 => 1,
         }
     }
 
@@ -439,7 +470,13 @@ impl PretokMode {
     const fn has_contractions(self) -> bool {
         matches!(
             self,
-            Self::OpenAiO200k | Self::Cl100kLlama3 | Self::Qwen | Self::Kimi
+            Self::OpenAiO200k
+                | Self::Cl100kLlama3
+                | Self::Qwen
+                | Self::Kimi
+                | Self::Gpt2ByteLevel
+                | Self::Gpt2SingleDigit
+                | Self::Falcon3
         )
     }
 }
@@ -457,8 +494,20 @@ pub fn pretokenize_with_mode<F>(bytes: &[u8], mode: PretokMode, mut on_piece: F)
 where
     F: FnMut(&[u8]),
 {
-    if mode == PretokMode::SentencePiece {
-        pretokenize_sentencepiece_zero_copy(bytes, &mut on_piece);
+    if matches!(mode, PretokMode::SentencePiece | PretokMode::SentencePiecePrepend) {
+        pretokenize_sentencepiece_zero_copy(
+            bytes,
+            mode == PretokMode::SentencePiecePrepend,
+            &mut on_piece,
+        );
+        return;
+    }
+
+    if matches!(
+        mode,
+        PretokMode::Gpt2ByteLevel | PretokMode::Gpt2SingleDigit | PretokMode::Falcon3
+    ) {
+        pretokenize_gpt2_family(bytes, mode, &mut on_piece);
         return;
     }
 
@@ -471,15 +520,64 @@ where
     pretokenize_unicode(bytes, mode, &mut on_piece);
 }
 
-/// Zero-Copy SentencePiece Pre-Tokenizer (matches `gemma_sp_tokenizer.json` 256k BPE invariants:
-/// isolated `\n` runs, isolated single ASCII digits, pure space runs, and `' '`-prefixed spans).
+/// Zero-Copy SentencePiece Pre-Tokenizer supporting BOTH `Replace(" ", "▁")` (Gemma, Gemini, Yi, ERNIE)
+/// AND `Prepend("▁") + Replace(" ", "▁")` (Grok, Solar) with zero heap allocations!
 #[inline]
-fn pretokenize_sentencepiece_zero_copy<F>(bytes: &[u8], on_piece: &mut F)
+fn pretokenize_sentencepiece_zero_copy<F>(bytes: &[u8], prepend_space: bool, on_piece: &mut F)
 where
     F: FnMut(&[u8]),
 {
     let len = bytes.len();
+    if len == 0 {
+        return;
+    }
     let mut i = 0usize;
+
+    // Handle `Prepend("▁")` at byte index 0 using a tiny stack buffer (`0 mallocs`!)
+    if prepend_space {
+        let b0 = bytes[0];
+        if b0 == b'\n' || b0 == b'\t' || b0.is_ascii_digit() {
+            // Virtual `'▁'` cannot merge with `\n`, `\t`, or an ASCII digit — emit standalone `" "`!
+            on_piece(b" ");
+        } else if b0 == b' ' {
+            // Input already starts with spaces `'  x'` -> becomes `'   x'` (`N+1` spaces)!
+            let mut sp_end = 1usize;
+            while sp_end < len && bytes[sp_end] == b' ' && sp_end < 31 {
+                sp_end += 1;
+            }
+            let total_spaces = sp_end + 1;
+            let leaves_one = sp_end < len
+                && !matches!(bytes[sp_end], b' ' | b'\n' | b'\t')
+                && !bytes[sp_end].is_ascii_digit();
+            let emit_spaces = if leaves_one {
+                total_spaces - 1
+            } else {
+                total_spaces
+            };
+            const SP32: &[u8; 32] = &[b' '; 32];
+            on_piece(&SP32[..emit_spaces.min(32)]);
+            i = if leaves_one { sp_end - 1 } else { sp_end };
+            // If `leaves_one` and `sp_end == 1` (single leading space -> 2 virtual spaces -> emit 1 space, then `' '` + word):
+            if leaves_one && sp_end == 1 {
+                i = 0; // Next loop iteration sees `bytes[0] == b' '` and attaches it to the word!
+            }
+        } else {
+            // Non-space word/punct at index 0: prepend `' '` on stack!
+            let mut end = 1usize;
+            while end < len
+                && !matches!(bytes[end], b' ' | b'\n' | b'\t')
+                && !bytes[end].is_ascii_digit()
+                && end < 190
+            {
+                end += 1;
+            }
+            let mut stack_buf = [0u8; 192];
+            stack_buf[0] = b' ';
+            stack_buf[1..1 + end].copy_from_slice(&bytes[0..end]);
+            on_piece(&stack_buf[..1 + end]);
+            i = end;
+        }
+    }
 
     while i < len {
         let b = bytes[i];
@@ -559,6 +657,219 @@ where
             i += 1;
         }
         on_piece(&bytes[start..i]);
+    }
+}
+
+/// Classic GPT-2 ByteLevel Pre-Tokenizer family:
+/// - `Gpt2ByteLevel` (`GPT-2`, `IBM Granite`): `'s|'t|'re|'ve|'m|'ll|'d |  ?\p{L}+ |  ?\p{N}+ |  ?[^\s\p{L}\p{N}]+ | \s+(?!\S) | \s+`
+///   (Note: in GPT-2 regex, `'s` contractions are CASE-SENSITIVE lowercase only, `\s` includes `\r`/`\n`,
+///   leading `' '` attaches to letters, digits, AND punct, and leading punct NEVER attaches to letters!)
+/// - `Gpt2SingleDigit` (`Cohere Command`, `StarCoder2`, `SmolLM2`): `Digits(individual_digits=true)` runs BEFORE `ByteLevel`
+///   (so digits NEVER attach a leading `' '` and each digit is isolated!)
+/// - `Falcon3`: `Punctuation(Contiguous)` runs BEFORE `ByteLevel`, and `Digits(individual_digits=true)` runs AFTER `ByteLevel`
+///   (so punct NEVER attaches a leading `' '`, while the FIRST digit of a number CAN attach a leading `' '`!)
+fn pretokenize_gpt2_family<F>(bytes: &[u8], mode: PretokMode, on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    let len = bytes.len();
+    let mut i = 0usize;
+    let split_digits_before = matches!(mode, PretokMode::Gpt2SingleDigit | PretokMode::Falcon3);
+    let split_digits_after = false;
+    let falcon_punct = mode == PretokMode::Falcon3;
+
+    while i < len {
+        let (cp, w) = decode_utf8_at(bytes, i);
+        let kind = classify_cp(cp);
+
+        // 1. GPT-2 lowercase contractions (`'s|'t|'re|'ve|'m|'ll|'d`) — except in Falcon3 where `'` is isolated by `Punctuation` first!
+        if !falcon_punct && cp == b'\'' as u32 && i + 1 < len {
+            let n1 = bytes[i + 1];
+            if matches!(n1, b's' | b't' | b'm' | b'd') {
+                on_piece(&bytes[i..i + 2]);
+                i += 2;
+                continue;
+            }
+            if i + 2 < len {
+                let n2 = bytes[i + 2];
+                if (n1 == b'r' && n2 == b'e')
+                    || (n1 == b'v' && n2 == b'e')
+                    || (n1 == b'l' && n2 == b'l')
+                {
+                    on_piece(&bytes[i..i + 3]);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+
+        // 2. Whitespace (`\s` in GPT-2 includes `' '`, `'\t'`, `'\n'`, `'\r'`, Unicode spaces!)
+        if matches!(kind, CpKind::Space | CpKind::Newline) {
+            let start = i;
+            // Single ASCII `' '` attaching to following Letter, Digit, or Punct:
+            if cp == b' ' as u32 && i + 1 < len {
+                let (ncp, nw) = decode_utf8_at(bytes, i + 1);
+                let nk = classify_cp(ncp);
+                let is_letter = matches!(
+                    nk,
+                    CpKind::LetterUpper | CpKind::LetterLowerOrOther | CpKind::Han | CpKind::Kana
+                );
+                if is_letter {
+                    i += 1 + nw;
+                    while i < len {
+                        let (c2, w2) = decode_utf8_at(bytes, i);
+                        if matches!(
+                            classify_cp(c2),
+                            CpKind::LetterUpper
+                                | CpKind::LetterLowerOrOther
+                                | CpKind::Han
+                                | CpKind::Kana
+                        ) {
+                            i += w2;
+                        } else {
+                            break;
+                        }
+                    }
+                    on_piece(&bytes[start..i]);
+                    continue;
+                }
+                if nk == CpKind::Digit && !split_digits_before {
+                    if split_digits_after {
+                        // Falcon3: `" 2026"` -> ByteLevel produces `" 2026"`, then Digits(individual) splits -> `" 2"`, `"0"`, `"2"`, `"6"`!
+                        on_piece(&bytes[start..i + 1 + nw]);
+                        i += 1 + nw;
+                        continue;
+                    }
+                    i += 1 + nw;
+                    while i < len {
+                        let (c2, w2) = decode_utf8_at(bytes, i);
+                        if classify_cp(c2) == CpKind::Digit {
+                            i += w2;
+                        } else {
+                            break;
+                        }
+                    }
+                    on_piece(&bytes[start..i]);
+                    continue;
+                }
+                if nk == CpKind::PunctOrSymbol && (!falcon_punct || !is_hf_punc_char(ncp)) {
+                    i += 1 + nw;
+                    while i < len {
+                        let (c2, w2) = decode_utf8_at(bytes, i);
+                        if classify_cp(c2) == CpKind::PunctOrSymbol
+                            && (!falcon_punct || !is_hf_punc_char(c2))
+                        {
+                            i += w2;
+                        } else {
+                            break;
+                        }
+                    }
+                    on_piece(&bytes[start..i]);
+                    continue;
+                }
+            }
+
+            // Multi-whitespace run (`\s+(?!\S) | \s+`)
+            i += w;
+            while i < len {
+                let (c2, w2) = decode_utf8_at(bytes, i);
+                if matches!(classify_cp(c2), CpKind::Space | CpKind::Newline) {
+                    i += w2;
+                } else {
+                    break;
+                }
+            }
+            // Leave trailing ASCII `' '` for next token ONLY if next token attaches a leading `' '`!
+            if i > start + 1 && i < len && bytes[i - 1] == b' ' {
+                let (ncp, _) = decode_utf8_at(bytes, i);
+                let nk = classify_cp(ncp);
+                let next_attaches_space = matches!(
+                    nk,
+                    CpKind::LetterUpper | CpKind::LetterLowerOrOther | CpKind::Han | CpKind::Kana
+                ) || (nk == CpKind::Digit && !split_digits_before)
+                    || (nk == CpKind::PunctOrSymbol && (!falcon_punct || !is_hf_punc_char(ncp)));
+                if next_attaches_space {
+                    i -= 1;
+                }
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 3. Letters (`\p{L}+`)
+        if matches!(
+            kind,
+            CpKind::LetterUpper | CpKind::LetterLowerOrOther | CpKind::Han | CpKind::Kana
+        ) {
+            let start = i;
+            i += w;
+            while i < len {
+                let (c2, w2) = decode_utf8_at(bytes, i);
+                if matches!(
+                    classify_cp(c2),
+                    CpKind::LetterUpper | CpKind::LetterLowerOrOther | CpKind::Han | CpKind::Kana
+                ) {
+                    i += w2;
+                } else {
+                    break;
+                }
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 4. Digits
+        if kind == CpKind::Digit {
+            let start = i;
+            i += w;
+            if !split_digits_before && !split_digits_after {
+                while i < len {
+                    let (c2, w2) = decode_utf8_at(bytes, i);
+                    if classify_cp(c2) == CpKind::Digit {
+                        i += w2;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
+        // 5. Punctuation / Symbols (`[^\s\p{L}\p{N}]+` — NO trailing `\r\n` attached in GPT-2!)
+        let start = i;
+        let first_is_punc = is_hf_punc_char(cp);
+        i += w;
+        while i < len {
+            let (c2, w2) = decode_utf8_at(bytes, i);
+            if classify_cp(c2) == CpKind::PunctOrSymbol {
+                if falcon_punct && (is_hf_punc_char(c2) != first_is_punc) {
+                    break;
+                }
+                i += w2;
+            } else {
+                break;
+            }
+        }
+        on_piece(&bytes[start..i]);
+    }
+}
+
+/// Matches Hugging Face `tokenizers::pre_tokenizers::punctuation::is_punc`:
+/// All ASCII punctuation (`33..=47`, `58..=64`, `91..=96`, `123..=126`, including `->`, `=`, `*`)
+/// OR Unicode General Category `P*` (excluding `\p{So}` Emojis like `🚀`!).
+#[inline(always)]
+fn is_hf_punc_char(cp: u32) -> bool {
+    if cp < 0x80 {
+        (cp as u8).is_ascii_punctuation()
+    } else {
+        (0x2000..=0x206F).contains(&cp)
+            || (0x3001..=0x303F).contains(&cp)
+            || (0xFE10..=0xFE6F).contains(&cp)
+            || (0xFF01..=0xFF0F).contains(&cp)
+            || (0xFF1A..=0xFF20).contains(&cp)
+            || (0xFF3B..=0xFF40).contains(&cp)
+            || (0xFF5B..=0xFF65).contains(&cp)
     }
 }
 

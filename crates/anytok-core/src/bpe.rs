@@ -29,13 +29,30 @@ use crate::simd::{PretokMode, pretokenize_with_mode, scan_text_stats};
 pub enum TokenizerFamily {
     O200kBase,
     Cl100kBase,
+    Gpt2R50k,
     ClaudeBpe,
     GeminiSentencePiece,
     Llama3Bpe,
+    Llama4Bpe,
     DeepSeekBpe,
     QwenBpe,
     MistralTekken,
     KimiTiktoken,
+    GlmBpe,
+    CohereBpe,
+    MiniMaxBpe,
+    GrokSentencePiece,
+    GraniteBpe,
+    StarCoderBpe,
+    SmolLmBpe,
+    Falcon3Bpe,
+    YiSentencePiece,
+    ErnieSentencePiece,
+    SolarSentencePiece,
+    HunyuanBpe,
+    LfmBpe,
+    MiniCpmBpe,
+    LingBpe,
 }
 
 impl TokenizerFamily {
@@ -51,19 +68,82 @@ impl TokenizerFamily {
             Self::QwenBpe => 7,
             Self::MistralTekken => 8,
             Self::KimiTiktoken => 9,
+            Self::Gpt2R50k => 10,
+            Self::Llama4Bpe => 11,
+            Self::GlmBpe => 12,
+            Self::CohereBpe => 13,
+            Self::MiniMaxBpe => 14,
+            Self::GrokSentencePiece => 15,
+            Self::GraniteBpe => 16,
+            Self::StarCoderBpe => 17,
+            Self::SmolLmBpe => 18,
+            Self::Falcon3Bpe => 19,
+            Self::YiSentencePiece => 20,
+            Self::ErnieSentencePiece => 21,
+            Self::SolarSentencePiece => 22,
+            Self::HunyuanBpe => 23,
+            Self::LfmBpe => 24,
+            Self::MiniCpmBpe => 25,
+            Self::LingBpe => 26,
         }
     }
 
     #[inline(always)]
     pub const fn pretok_mode(self) -> PretokMode {
         match self {
-            Self::O200kBase | Self::ClaudeBpe => PretokMode::OpenAiO200k,
-            Self::Cl100kBase | Self::Llama3Bpe => PretokMode::Cl100kLlama3,
-            Self::QwenBpe => PretokMode::Qwen,
+            Self::O200kBase | Self::ClaudeBpe | Self::Llama4Bpe | Self::MiniMaxBpe => {
+                PretokMode::OpenAiO200k
+            }
+            Self::Cl100kBase
+            | Self::Llama3Bpe
+            | Self::GlmBpe
+            | Self::LfmBpe
+            | Self::MiniCpmBpe => PretokMode::Cl100kLlama3,
+            Self::QwenBpe | Self::HunyuanBpe | Self::LingBpe => PretokMode::Qwen,
             Self::MistralTekken => PretokMode::MistralTekken,
             Self::DeepSeekBpe => PretokMode::DeepSeekV3,
             Self::KimiTiktoken => PretokMode::Kimi,
-            Self::GeminiSentencePiece => PretokMode::SentencePiece,
+            Self::GeminiSentencePiece | Self::YiSentencePiece | Self::ErnieSentencePiece => {
+                PretokMode::SentencePiece
+            }
+            Self::GrokSentencePiece | Self::SolarSentencePiece => {
+                PretokMode::SentencePiecePrepend
+            }
+            Self::Gpt2R50k | Self::GraniteBpe => PretokMode::Gpt2ByteLevel,
+            Self::CohereBpe | Self::StarCoderBpe | Self::SmolLmBpe => PretokMode::Gpt2SingleDigit,
+            Self::Falcon3Bpe => PretokMode::Falcon3,
+        }
+    }
+
+    /// Maps each family to its `(binary_mmap_name, source_vocab_name, is_tiktoken)` cache tuple.
+    pub const fn cache_files(self) -> Option<(&'static str, &'static str, bool)> {
+        match self {
+            Self::O200kBase => Some(("o200k_base.anytokbpe", "o200k_base.tiktoken", true)),
+            Self::Cl100kBase => Some(("cl100k_base.anytokbpe", "cl100k_base.tiktoken", true)),
+            Self::ClaudeBpe => None,
+            Self::GeminiSentencePiece => Some(("gemma_sp.anytokbpe", "gemma_sp_tokenizer.json", false)),
+            Self::Llama3Bpe => Some(("llama3.anytokbpe", "llama3_tokenizer.json", false)),
+            Self::Llama4Bpe => Some(("llama4.anytokbpe", "llama4_tokenizer.json", false)),
+            Self::DeepSeekBpe => Some(("deepseek_v3.anytokbpe", "deepseek_v3_tokenizer.json", false)),
+            Self::QwenBpe => Some(("qwen.anytokbpe", "qwen_tokenizer.json", false)),
+            Self::MistralTekken => Some(("mistral_tekken.anytokbpe", "mistral_tekken.json", false)),
+            Self::KimiTiktoken => Some(("kimi.anytokbpe", "kimi_tiktoken.model", true)),
+            Self::Gpt2R50k => Some(("gpt2.anytokbpe", "gpt2_tokenizer.json", false)),
+            Self::GlmBpe => Some(("glm5.anytokbpe", "glm5_tokenizer.json", false)),
+            Self::CohereBpe => Some(("cohere.anytokbpe", "cohere_tokenizer.json", false)),
+            Self::MiniMaxBpe => Some(("minimax.anytokbpe", "minimax_tokenizer.json", false)),
+            Self::GrokSentencePiece => Some(("grok.anytokbpe", "grok_tokenizer.json", false)),
+            Self::GraniteBpe => Some(("granite.anytokbpe", "granite_tokenizer.json", false)),
+            Self::StarCoderBpe => Some(("starcoder2.anytokbpe", "starcoder2_tokenizer.json", false)),
+            Self::SmolLmBpe => Some(("smollm2.anytokbpe", "smollm2_tokenizer.json", false)),
+            Self::Falcon3Bpe => Some(("falcon3.anytokbpe", "falcon3_tokenizer.json", false)),
+            Self::YiSentencePiece => Some(("yi15.anytokbpe", "yi15_tokenizer.json", false)),
+            Self::ErnieSentencePiece => Some(("ernie45.anytokbpe", "ernie45_tokenizer.json", false)),
+            Self::SolarSentencePiece => Some(("solar_pro.anytokbpe", "solar_pro_tokenizer.json", false)),
+            Self::HunyuanBpe => Some(("hunyuan.anytokbpe", "hunyuan_tokenizer.json", false)),
+            Self::LfmBpe => Some(("lfm2.anytokbpe", "lfm2_tokenizer.json", false)),
+            Self::MiniCpmBpe => Some(("minicpm5.anytokbpe", "minicpm5_tokenizer.json", false)),
+            Self::LingBpe => Some(("ling.anytokbpe", "ling_tokenizer.json", false)),
         }
     }
 }
@@ -77,7 +157,7 @@ struct RankSlot {
 }
 
 const EMPTY_RANK: u32 = u32::MAX;
-const BINARY_CACHE_MAGIC: &[u8; 8] = b"ATBPE003";
+const BINARY_CACHE_MAGIC: &[u8; 8] = b"ATBPE004";
 const FLAG_EXACT_VOCAB: u8 = 0b0000_0001;
 const FLAG_CHAR_LEVEL_SP: u8 = 0b0000_0010;
 
@@ -143,6 +223,7 @@ pub struct FlatRankTable {
     entry_count: usize,
     is_exact_vocab: bool,
     is_char_level_sp: bool,
+    detected_mode: PretokMode,
     table_id: u8,
 }
 
@@ -186,6 +267,11 @@ impl FlatRankTable {
             entry_count: 0,
             is_exact_vocab,
             is_char_level_sp,
+            detected_mode: if is_char_level_sp {
+                PretokMode::SentencePiece
+            } else {
+                PretokMode::OpenAiO200k
+            },
             table_id,
         };
         tbl.refresh_owned_ptrs();
@@ -373,6 +459,7 @@ impl FlatRankTable {
 
         let mut table =
             Self::with_capacity(max_bpe_rank as usize, (max_bpe_rank as usize) * 7, true, false, table_id);
+        table.detected_mode = PretokMode::MistralTekken;
         let mut decode_buf = [0u8; 512];
 
         for item in vocab {
@@ -398,14 +485,15 @@ impl FlatRankTable {
         let root: Value = serde_json::from_str(raw_json)
             .map_err(|e| format!("Invalid HuggingFace tokenizer.json: {e}"))?;
 
+        let norm_str = root.get("normalizer").map(Value::to_string).unwrap_or_default();
         let is_byte_fallback_sp = root
             .pointer("/model/byte_fallback")
             .and_then(Value::as_bool)
             .unwrap_or(false)
-            || root
-                .pointer("/normalizer/content")
-                .and_then(Value::as_str)
-                == Some("▁");
+            || norm_str.contains("▁")
+            || norm_str.contains("\\u2581");
+
+        let auto_mode = detect_hf_pretok_mode(&root, &norm_str, is_byte_fallback_sp);
 
         let merges = root
             .pointer("/model/merges")
@@ -417,12 +505,15 @@ impl FlatRankTable {
             .ok_or("Missing /model/vocab object in HuggingFace tokenizer.json")?;
 
         if is_byte_fallback_sp {
-            return Self::compile_sentencepiece_hf_bpe(vocab, merges, table_id);
+            let mut tbl = Self::compile_sentencepiece_hf_bpe(vocab, merges, table_id)?;
+            tbl.detected_mode = auto_mode;
+            return Ok(tbl);
         }
 
         let u2b = build_gpt2_unicode_to_byte_map();
         let est = vocab.len().max(2048);
         let mut table = Self::with_capacity(est, est * 8, true, false, table_id);
+        table.detected_mode = auto_mode;
 
         for b in 0u8..=255 {
             table.insert(&[b], b as u32);
@@ -530,6 +621,7 @@ impl FlatRankTable {
             flags |= FLAG_CHAR_LEVEL_SP;
         }
         hdr[9] = flags;
+        hdr[10] = self.detected_mode as u8;
         hdr[16..24].copy_from_slice(&(cap as u64).to_le_bytes());
         hdr[24..32].copy_from_slice(&(self.entry_count as u64).to_le_bytes());
         hdr[32..40].copy_from_slice(&(self.slab_len as u64).to_le_bytes());
@@ -591,6 +683,7 @@ impl FlatRankTable {
                 }
                 let table_id = bytes[8];
                 let flags = bytes[9];
+                let detected_mode = PretokMode::from_u8(bytes[10]);
                 let cap = u64::from_le_bytes(bytes[16..24].try_into().ok()?) as usize;
                 if !cap.is_power_of_two() || cap < 1024 {
                     return None;
@@ -630,6 +723,7 @@ impl FlatRankTable {
                     entry_count,
                     is_exact_vocab: (flags & FLAG_EXACT_VOCAB) != 0,
                     is_char_level_sp: (flags & FLAG_CHAR_LEVEL_SP) != 0,
+                    detected_mode,
                     table_id,
                 })
             };
@@ -658,6 +752,41 @@ fn parse_sp_hex_byte_token(s: &str) -> Option<u8> {
         u8::from_str_radix(&s[3..5], 16).ok()
     } else {
         None
+    }
+}
+
+/// Automatically infers the exact `PretokMode` DFA from any Hugging Face `tokenizer.json` structure!
+fn detect_hf_pretok_mode(root: &Value, norm_str: &str, is_sp: bool) -> PretokMode {
+    if is_sp {
+        if norm_str.contains("\"Prepend\"") {
+            return PretokMode::SentencePiecePrepend;
+        }
+        return PretokMode::SentencePiece;
+    }
+
+    let pt_str = root.get("pre_tokenizer").map(Value::to_string).unwrap_or_default();
+    if pt_str.contains("4e00") || pt_str.contains("u4e00") {
+        PretokMode::DeepSeekV3
+    } else if pt_str.contains("&&[^\\\\p{Han}]") || pt_str.contains("&&[^\\p{Han}]") {
+        PretokMode::Kimi
+    } else if pt_str.contains("\"Punctuation\"") && pt_str.contains("individual_digits") {
+        PretokMode::Falcon3
+    } else if pt_str.contains("\"individual_digits\":true")
+        || pt_str.contains("\"individual_digits\": true")
+    {
+        PretokMode::Gpt2SingleDigit
+    } else if pt_str.contains("\\p{Lu}") || pt_str.contains("\\\\p{Lu}") {
+        if pt_str.contains("{1,3}") {
+            PretokMode::OpenAiO200k
+        } else {
+            PretokMode::MistralTekken
+        }
+    } else if pt_str.contains("{1,3}") {
+        PretokMode::Cl100kLlama3
+    } else if pt_str.contains("|\\p{N}|") || pt_str.contains("|\\\\p{N}|") {
+        PretokMode::Qwen
+    } else {
+        PretokMode::Gpt2ByteLevel
     }
 }
 
@@ -1160,13 +1289,8 @@ fn init_sentencepiece_unicode_nodes(
 // ============================================================================
 
 static GLOBAL_O200K_TABLE: OnceLock<FlatRankTable> = OnceLock::new();
-static GLOBAL_CL100K_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
-static GLOBAL_DEEPSEEK_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
-static GLOBAL_QWEN_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
-static GLOBAL_LLAMA3_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
-static GLOBAL_MISTRAL_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
-static GLOBAL_GEMMA_SP_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
-static GLOBAL_KIMI_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
+static FAMILY_EXACT_TABLES: [OnceLock<Option<FlatRankTable>>; 32] =
+    [const { OnceLock::new() }; 32];
 
 pub fn anytok_cache_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache").join("anytok"))
@@ -1176,104 +1300,56 @@ pub fn default_tiktoken_cache_path() -> Option<PathBuf> {
     anytok_cache_dir().map(|d| d.join("o200k_base.tiktoken"))
 }
 
-fn load_or_compile_tiktoken(bin_name: &str, txt_name: &str, table_id: u8) -> Option<FlatRankTable> {
+fn load_or_compile_family_table(family: TokenizerFamily) -> Option<FlatRankTable> {
+    let (bin_name, src_name, is_tiktoken) = family.cache_files()?;
     let dir = anytok_cache_dir()?;
     let bin = dir.join(bin_name);
     if let Some(t) = FlatRankTable::load_binary_cache(&bin) {
         return Some(t);
     }
-    let txt = dir.join(txt_name);
-    if txt.exists()
-        && let Ok(t) = FlatRankTable::from_tiktoken_file(&txt, table_id)
-        && t.entry_count() > 10_000
-    {
-        let _ = t.save_binary_cache(&bin);
-        return FlatRankTable::load_binary_cache(&bin).or(Some(t));
+    let src = dir.join(src_name);
+    if src.exists() {
+        let compiled = if is_tiktoken {
+            let mut t = FlatRankTable::from_tiktoken_file(&src, family.id()).ok()?;
+            t.detected_mode = family.pretok_mode();
+            t
+        } else if family == TokenizerFamily::MistralTekken && src_name.ends_with("tekken.json") {
+            FlatRankTable::from_mistral_tekken_json_file(&src, family.id()).ok()?
+        } else {
+            FlatRankTable::from_hf_tokenizer_json_file(&src, family.id()).ok()?
+        };
+        if compiled.entry_count() > 1_000 {
+            let _ = compiled.save_binary_cache(&bin);
+            return FlatRankTable::load_binary_cache(&bin).or(Some(compiled));
+        }
     }
+    // Cross-family exact equivalence fallback (e.g. Llama4 / MiniMax -> o200k if not separately synced)
     None
 }
 
-fn load_or_compile_hf(bin_name: &str, json_name: &str, table_id: u8) -> Option<FlatRankTable> {
-    let dir = anytok_cache_dir()?;
-    let bin = dir.join(bin_name);
-    if let Some(t) = FlatRankTable::load_binary_cache(&bin) {
-        return Some(t);
+pub fn exact_table_for_family(family: TokenizerFamily) -> Option<&'static FlatRankTable> {
+    if family == TokenizerFamily::O200kBase {
+        let t = global_bpe_table();
+        return if t.is_exact_vocab() { Some(t) } else { None };
     }
-    let js = dir.join(json_name);
-    if js.exists()
-        && let Ok(t) = FlatRankTable::from_hf_tokenizer_json_file(&js, table_id)
-        && t.entry_count() > 10_000
-    {
-        let _ = t.save_binary_cache(&bin);
-        return FlatRankTable::load_binary_cache(&bin).or(Some(t));
-    }
-    None
+    let slot = &FAMILY_EXACT_TABLES[family.id() as usize];
+    slot.get_or_init(|| load_or_compile_family_table(family))
+        .as_ref()
 }
 
 pub fn global_bpe_table() -> &'static FlatRankTable {
     GLOBAL_O200K_TABLE.get_or_init(|| {
-        load_or_compile_tiktoken("o200k_base.anytokbpe", "o200k_base.tiktoken", 1)
+        load_or_compile_family_table(TokenizerFamily::O200kBase)
             .unwrap_or_else(build_embedded_bpe_table)
     })
 }
 
 pub fn global_cl100k_table() -> Option<&'static FlatRankTable> {
-    GLOBAL_CL100K_TABLE
-        .get_or_init(|| load_or_compile_tiktoken("cl100k_base.anytokbpe", "cl100k_base.tiktoken", 2))
-        .as_ref()
+    exact_table_for_family(TokenizerFamily::Cl100kBase)
 }
 
 pub fn global_deepseek_table() -> Option<&'static FlatRankTable> {
-    GLOBAL_DEEPSEEK_TABLE
-        .get_or_init(|| {
-            load_or_compile_hf("deepseek_v3.anytokbpe", "deepseek_v3_tokenizer.json", 6)
-        })
-        .as_ref()
-}
-
-pub fn global_qwen_table() -> Option<&'static FlatRankTable> {
-    GLOBAL_QWEN_TABLE
-        .get_or_init(|| load_or_compile_hf("qwen.anytokbpe", "qwen_tokenizer.json", 7))
-        .as_ref()
-}
-
-pub fn global_llama3_table() -> Option<&'static FlatRankTable> {
-    GLOBAL_LLAMA3_TABLE
-        .get_or_init(|| load_or_compile_hf("llama3.anytokbpe", "llama3_tokenizer.json", 5))
-        .as_ref()
-}
-
-pub fn global_mistral_table() -> Option<&'static FlatRankTable> {
-    GLOBAL_MISTRAL_TABLE
-        .get_or_init(|| {
-            let dir = anytok_cache_dir()?;
-            let bin = dir.join("mistral_tekken.anytokbpe");
-            if let Some(t) = FlatRankTable::load_binary_cache(&bin) {
-                return Some(t);
-            }
-            let tekken = dir.join("mistral_tekken.json");
-            if tekken.exists()
-                && let Ok(t) = FlatRankTable::from_mistral_tekken_json_file(&tekken, 8)
-                && t.entry_count() > 10_000
-            {
-                let _ = t.save_binary_cache(&bin);
-                return FlatRankTable::load_binary_cache(&bin).or(Some(t));
-            }
-            load_or_compile_hf("mistral_tekken.anytokbpe", "mistral_hf_tokenizer.json", 8)
-        })
-        .as_ref()
-}
-
-pub fn global_gemma_sp_table() -> Option<&'static FlatRankTable> {
-    GLOBAL_GEMMA_SP_TABLE
-        .get_or_init(|| load_or_compile_hf("gemma_sp.anytokbpe", "gemma_sp_tokenizer.json", 4))
-        .as_ref()
-}
-
-pub fn global_kimi_table() -> Option<&'static FlatRankTable> {
-    GLOBAL_KIMI_TABLE
-        .get_or_init(|| load_or_compile_tiktoken("kimi.anytokbpe", "kimi_tiktoken.model", 9))
-        .as_ref()
+    exact_table_for_family(TokenizerFamily::DeepSeekBpe)
 }
 
 fn build_embedded_bpe_table() -> FlatRankTable {
@@ -1412,13 +1488,44 @@ const PARALLEL_THRESHOLD_BYTES: usize = 32 * 1024;
 /// Warm-maps all synced `.anytokbpe` vocabularies via `mmap` (~5-15 µs total!).
 pub fn preload_all_exact_tables() {
     let _ = global_bpe_table();
-    let _ = global_cl100k_table();
-    let _ = global_deepseek_table();
-    let _ = global_qwen_table();
-    let _ = global_llama3_table();
-    let _ = global_mistral_table();
-    let _ = global_gemma_sp_table();
-    let _ = global_kimi_table();
+    for fam in [
+        TokenizerFamily::Cl100kBase,
+        TokenizerFamily::GeminiSentencePiece,
+        TokenizerFamily::Llama3Bpe,
+        TokenizerFamily::Llama4Bpe,
+        TokenizerFamily::DeepSeekBpe,
+        TokenizerFamily::QwenBpe,
+        TokenizerFamily::MistralTekken,
+        TokenizerFamily::KimiTiktoken,
+        TokenizerFamily::Gpt2R50k,
+        TokenizerFamily::GlmBpe,
+        TokenizerFamily::CohereBpe,
+        TokenizerFamily::MiniMaxBpe,
+        TokenizerFamily::GrokSentencePiece,
+        TokenizerFamily::GraniteBpe,
+        TokenizerFamily::StarCoderBpe,
+        TokenizerFamily::SmolLmBpe,
+        TokenizerFamily::Falcon3Bpe,
+        TokenizerFamily::YiSentencePiece,
+        TokenizerFamily::ErnieSentencePiece,
+        TokenizerFamily::SolarSentencePiece,
+        TokenizerFamily::HunyuanBpe,
+        TokenizerFamily::LfmBpe,
+        TokenizerFamily::MiniCpmBpe,
+        TokenizerFamily::LingBpe,
+    ] {
+        let _ = exact_table_for_family(fam);
+    }
+}
+
+/// Counts tokens directly against ANY loaded `FlatRankTable` using its auto-detected `PretokMode`!
+#[inline]
+pub fn count_text_with_exact_table(text: &str, table: &FlatRankTable) -> usize {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
+        return 0;
+    }
+    count_raw_with_exact_table(bytes, table, table.detected_mode)
 }
 
 #[inline]
@@ -1428,58 +1535,15 @@ pub fn count_text_tokens(text: &str, family: TokenizerFamily) -> usize {
         return 0;
     }
 
-    match family {
-        TokenizerFamily::O200kBase => {
-            let t = global_bpe_table();
-            if t.is_exact_vocab() {
-                return count_raw_with_exact_table(bytes, t, PretokMode::OpenAiO200k);
-            }
+    if family == TokenizerFamily::ClaudeBpe {
+        if let Some(cl) = exact_table_for_family(TokenizerFamily::Cl100kBase) {
+            let cl_tok = count_raw_with_exact_table(bytes, cl, PretokMode::Cl100kLlama3);
+            let stats = scan_text_stats(bytes);
+            let punct_ratio = (stats.punct_bytes as f64) / (stats.byte_len.max(1) as f64);
+            return ((cl_tok as f64) * (1.046 + 0.04 * punct_ratio)).round().max(1.0) as usize;
         }
-        TokenizerFamily::Cl100kBase => {
-            if let Some(t) = global_cl100k_table() {
-                return count_raw_with_exact_table(bytes, t, PretokMode::Cl100kLlama3);
-            }
-        }
-        TokenizerFamily::DeepSeekBpe => {
-            if let Some(t) = global_deepseek_table() {
-                return count_raw_with_exact_table(bytes, t, PretokMode::DeepSeekV3);
-            }
-        }
-        TokenizerFamily::QwenBpe => {
-            if let Some(t) = global_qwen_table() {
-                return count_raw_with_exact_table(bytes, t, PretokMode::Qwen);
-            }
-        }
-        TokenizerFamily::Llama3Bpe => {
-            if let Some(t) = global_llama3_table() {
-                return count_raw_with_exact_table(bytes, t, PretokMode::Cl100kLlama3);
-            }
-        }
-        TokenizerFamily::MistralTekken => {
-            if let Some(t) = global_mistral_table() {
-                return count_raw_with_exact_table(bytes, t, PretokMode::MistralTekken);
-            }
-        }
-        TokenizerFamily::GeminiSentencePiece => {
-            if let Some(t) = global_gemma_sp_table() {
-                return count_raw_with_exact_table(bytes, t, PretokMode::SentencePiece);
-            }
-        }
-        TokenizerFamily::KimiTiktoken => {
-            if let Some(t) = global_kimi_table() {
-                return count_raw_with_exact_table(bytes, t, PretokMode::Kimi);
-            }
-        }
-        TokenizerFamily::ClaudeBpe => {
-            // Anthropic Claude 3.5/4/4.5 uses a closed 65k BPE closest to cl100k_base structure;
-            // when cl100k_base is synced, calibrate directly from cl100k_base (~99.5% accuracy)!
-            if let Some(cl) = global_cl100k_table() {
-                let cl_tok = count_raw_with_exact_table(bytes, cl, PretokMode::Cl100kLlama3);
-                let stats = scan_text_stats(bytes);
-                let punct_ratio = (stats.punct_bytes as f64) / (stats.byte_len.max(1) as f64);
-                return ((cl_tok as f64) * (1.046 + 0.04 * punct_ratio)).round().max(1.0) as usize;
-            }
-        }
+    } else if let Some(exact_tbl) = exact_table_for_family(family) {
+        return count_raw_with_exact_table(bytes, exact_tbl, family.pretok_mode());
     }
 
     count_text_tokens_with_table(text, family, global_bpe_table())
@@ -1549,7 +1613,16 @@ fn count_bytes_parallel(bytes: &[u8], table: &FlatRankTable, mode: PretokMode) -
 
     ranges
         .into_par_iter()
-        .map(|slice| count_bytes_serial(slice, table, mode))
+        .enumerate()
+        .map(|(chunk_idx, slice)| {
+            // Note: `SentencePiecePrepend` (`Prepend("▁")`) ONLY prepends at document offset 0 (`chunk_idx == 0`)!
+            let chunk_mode = if chunk_idx > 0 && mode == PretokMode::SentencePiecePrepend {
+                PretokMode::SentencePiece
+            } else {
+                mode
+            };
+            count_bytes_serial(slice, table, chunk_mode)
+        })
         .sum()
 }
 
@@ -1581,8 +1654,13 @@ fn adjust_for_tokenizer_family(
     };
 
     let scaled = match family {
-        TokenizerFamily::O200kBase => normalized_o200k,
-        TokenizerFamily::Cl100kBase => {
+        TokenizerFamily::O200kBase
+        | TokenizerFamily::Llama4Bpe
+        | TokenizerFamily::MiniMaxBpe => normalized_o200k,
+        TokenizerFamily::Cl100kBase
+        | TokenizerFamily::GlmBpe
+        | TokenizerFamily::LfmBpe
+        | TokenizerFamily::MiniCpmBpe => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.032 + 0.15 * non_ascii_ratio)
         }
@@ -1590,14 +1668,25 @@ fn adjust_for_tokenizer_family(
             let punct_ratio = (stats.punct_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.082 + 0.06 * punct_ratio)
         }
-        TokenizerFamily::GeminiSentencePiece => normalized_o200k * 0.972,
+        TokenizerFamily::GeminiSentencePiece
+        | TokenizerFamily::CohereBpe => normalized_o200k * 0.972,
+        TokenizerFamily::YiSentencePiece
+        | TokenizerFamily::ErnieSentencePiece
+        | TokenizerFamily::GrokSentencePiece
+        | TokenizerFamily::SolarSentencePiece => normalized_o200k * 1.035,
         TokenizerFamily::Llama3Bpe => normalized_o200k * 1.015,
         TokenizerFamily::DeepSeekBpe => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.018 - 0.10 * non_ascii_ratio).max(0.82)
         }
-        TokenizerFamily::QwenBpe => normalized_o200k * 1.008,
-        TokenizerFamily::MistralTekken => normalized_o200k * 1.012,
+        TokenizerFamily::QwenBpe
+        | TokenizerFamily::HunyuanBpe
+        | TokenizerFamily::LingBpe => normalized_o200k * 1.008,
+        TokenizerFamily::MistralTekken | TokenizerFamily::Falcon3Bpe => normalized_o200k * 1.012,
+        TokenizerFamily::Gpt2R50k
+        | TokenizerFamily::GraniteBpe
+        | TokenizerFamily::StarCoderBpe
+        | TokenizerFamily::SmolLmBpe => normalized_o200k * 1.08,
         TokenizerFamily::KimiTiktoken => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.005 - 0.08 * non_ascii_ratio).max(0.84)
