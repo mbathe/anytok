@@ -1,4 +1,4 @@
-# Contributing to `anytok` ⚡
+# Contributing to `anytok`
 
 Thank you for helping make `anytok` the fastest and most accurate open-source pre-flight token & context engine for AI developers!
 

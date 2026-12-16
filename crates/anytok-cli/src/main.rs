@@ -285,7 +285,7 @@ fn cmd_xray(args: &[String]) -> Result<(), String> {
     let total = s.input_tokens.max(1);
 
     println!(
-        "\n{BOLD}{CYAN}⚡ ANYTOK PROMPT X-RAY{RESET}  {DIM}({:.1} µs local · 0 network calls){RESET}",
+        "\n{BOLD}{CYAN}ANYTOK PROMPT X-RAY{RESET}  {DIM}({:.1} µs local · 0 network calls){RESET}",
         elapsed.as_secs_f64() * 1_000_000.0
     );
     println!("{DIM}──────────────────────────────────────────────────────────────────────────{RESET}");
@@ -421,7 +421,7 @@ fn cmd_compare(args: &[String]) -> Result<(), String> {
     }
 
     println!(
-        "\n{BOLD}{CYAN}⚡ ANYTOK MULTI-MODEL MATRIX{RESET}  {DIM}({} models compared in {:.1} µs){RESET}",
+        "\n{BOLD}{CYAN}ANYTOK MULTI-MODEL MATRIX{RESET}  {DIM}({} models compared in {:.1} µs){RESET}",
         rows.len(),
         elapsed.as_secs_f64() * 1_000_000.0
     );
@@ -488,7 +488,7 @@ fn cmd_fit(args: &[String]) -> Result<(), String> {
     let elapsed = t0.elapsed();
 
     eprintln!(
-        "{BOLD}{GREEN}✓ anytok fit{RESET} ({target_model}, {:.1} µs): {} → {BOLD}{}{RESET} tokens (saved {} tok, ${:.5} → ${:.5}) | truncated_tools={}, low_res_imgs={}, dropped_msgs={}",
+        "{BOLD}{GREEN}anytok fit:{RESET} ({target_model}, {:.1} µs): {} → {BOLD}{}{RESET} tokens (saved {} tok, ${:.5} → ${:.5}) | truncated_tools={}, low_res_imgs={}, dropped_msgs={}",
         elapsed.as_secs_f64() * 1_000_000.0,
         format_num(report.original_tokens),
         format_num(report.final_tokens),
@@ -556,7 +556,7 @@ fn cmd_audit(args: &[String]) -> Result<(), String> {
     }
 
     println!(
-        "\n{BOLD}{CYAN}⚡ ANYTOK AGENT & MCP CONTEXT AUDIT{RESET}  {DIM}(scanned in {:.2} ms){RESET}",
+        "\n{BOLD}{CYAN}ANYTOK AGENT & MCP CONTEXT AUDIT{RESET}  {DIM}(scanned in {:.2} ms){RESET}",
         elapsed.as_secs_f64() * 1000.0
     );
     println!("{DIM}──────────────────────────────────────────────────────────────────────────{RESET}");
@@ -763,7 +763,7 @@ fn cmd_calibrate(args: &[String]) -> Result<(), String> {
         ),
     ];
 
-    println!("\n{BOLD}{CYAN}⚡ ANYTOK TRUTH HARNESS{RESET} — Target: {BOLD}{model}{RESET}");
+    println!("\n{BOLD}{CYAN}ANYTOK TRUTH HARNESS{RESET} — Target: {BOLD}{model}{RESET}");
     let live_mode = !flags.dry_run && api_key.is_some();
     if !live_mode {
         println!(
@@ -856,7 +856,7 @@ fn cmd_bench(_args: &[String]) -> Result<(), String> {
     let _ = global_bpe_table();
     let _ = global_registry();
 
-    println!("\n{BOLD}{CYAN}🚀 ANYTOK EXTREME PERFORMANCE BENCHMARK SUITE{RESET}");
+    println!("\n{BOLD}{CYAN}ANYTOK PERFORMANCE BENCHMARK SUITE{RESET}");
     #[cfg(target_arch = "x86_64")]
     println!(
         "  {DIM}Hardware Dispatch: AVX2 = {}, SSE4.2 = {}, Rayon Threads = {}{RESET}",

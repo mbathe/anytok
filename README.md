@@ -1,4 +1,4 @@
-# ⚡ `anytok`
+# anytok
 
 [![Rust](https://img.shields.io/badge/Rust-SIMD_%2B_Zero--Copy-orange.svg)](./Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
@@ -11,7 +11,7 @@
 
 ---
 
-## ✨ Magic Features
+## Features
 
 1. **Prompt X-Ray (`anytok xray`)** — Instantly see what is *actually* eating your context window (`System` vs `MCP Tools` vs `Images` vs `PDFs` vs `History`), plus automatic lints for **Prompt-Cache Busters** (dynamic timestamps/UUIDs in system prompts) and oversized images.
 2. **1 Payload → 15+ Models Matrix (`anytok compare`)** — Compare exact model-specific multimodal token counts and costs across OpenAI, Anthropic, Google Gemini, DeepSeek, Meta Llama, Qwen, and Mistral in **~64 µs**. *(Spoiler: the exact same 4K image + 12-page PDF costs **52,695 tokens** on `gpt-4o-mini`, **26,252 tokens** on `claude-sonnet-4-5`, and **11,672 tokens** on `gemini-2.5-flash`!)*
@@ -21,7 +21,7 @@
 
 ---
 
-## 🚀 Extreme Performance Architecture
+## Performance Architecture
 
 Measured on an AMD Ryzen 9 8945H (`cargo run --release -- bench`, `1.2 MB` standalone Fat-LTO binary):
 
@@ -35,7 +35,7 @@ Measured on an AMD Ryzen 9 8945H (`cargo run --release -- bench`, `1.2 MB` stand
 
 ---
 
-## 🖥️ Quick Start (CLI)
+## Quick Start (CLI)
 
 ```bash
 git clone https://github.com/mbathe/anytok.git
@@ -61,7 +61,7 @@ cargo build --release
 ### Example Output: `anytok xray`
 
 ```text
-⚡ ANYTOK PROMPT X-RAY  (85.5 µs local · 0 network calls)
+ANYTOK PROMPT X-RAY  (85.5 µs local · 0 network calls)
 ──────────────────────────────────────────────────────────────────────────
   Model:    anthropic/claude-sonnet-4-5  [accuracy 99.4%]
   Context:  [███░░░░░░░░░░░░░░░░░░░░░░░] 26,252 / 200,000 tokens (13.1%)
@@ -83,7 +83,7 @@ cargo build --release
 
 ---
 
-## 📦 Rust SDK (`anytok-core`)
+## Rust SDK (`anytok-core`)
 
 ```rust
 use anytok_core::{CostOptions, NormalizedPayload, compare, xray};
@@ -97,13 +97,13 @@ let matrix = compare(&payload, None, CostOptions::default());
 
 ---
 
-## 🤝 Contributing (Add a Model in 5 Minutes!)
+## Contributing (Add a Model in 5 Minutes)
 
-`anytok` separates its high-speed Rust engine from declarative model recipes in [`specs/*.toml`](./specs/).  
+`anytok` separates its Rust engine from declarative model recipes in [`specs/*.toml`](./specs/).  
 Want to add a newly released model or help build our **WebAssembly (npm)** and **Python (`PyO3`)** bindings?
 
-👉 Read [**CONTRIBUTING.md**](./CONTRIBUTING.md) or grab a [`good first issue`](https://github.com/mbathe/anytok/issues)!
+Read [**CONTRIBUTING.md**](./CONTRIBUTING.md) or grab a [`good first issue`](https://github.com/mbathe/anytok/issues).
 
-## 📄 License
+## License
 
 [MIT](./LICENSE)

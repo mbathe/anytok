@@ -1,4 +1,4 @@
-name: "🎯 Add or Calibrate Model Specification"
+name: "Add or Calibrate Model Specification"
 description: "Propose a new LLM spec in specs/*.toml or report a token count discrepancy against a real API"
 title: "[Model Spec] "
 labels: ["model-spec", "good first issue", "help wanted"]
