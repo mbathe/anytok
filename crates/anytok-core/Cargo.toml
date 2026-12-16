@@ -18,3 +18,5 @@ rustc-hash.workspace = true
 memchr.workspace = true
 rayon.workspace = true
 miniz_oxide.workspace = true
+unicode-normalization.workspace = true
+unicode-general-category.workspace = true

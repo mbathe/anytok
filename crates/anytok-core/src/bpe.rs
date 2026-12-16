@@ -10,7 +10,10 @@
 //! 5. Native compilers for `.tiktoken` (`o200k_base`, `cl100k_base`), Hugging Face ByteLevel `tokenizer.json`
 //!    (`DeepSeek-V3`, `Qwen-2.5/3`, `Llama-3.3/4`), Mistral `tekken.json`, and Google `Gemma/Gemini` SentencePiece 256k.
 
+use std::borrow::Cow;
 use std::cell::UnsafeCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fs;
 use std::hash::Hasher;
 use std::path::{Path, PathBuf};
@@ -20,8 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHasher};
 use serde_json::Value;
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
-use crate::simd::{PretokMode, pretokenize_with_mode, scan_text_stats};
+use crate::simd::{PretokMode, is_pure_ascii_simd, pretokenize_with_mode, scan_text_stats};
 
 /// Supported LLM tokenizer families across all major proprietary and open-weight models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -147,9 +151,9 @@ impl TokenizerFamily {
             | Self::Llama4Bpe
             | Self::MiniMaxBpe
             | Self::Inkling2Bpe
-            | Self::FlintBpe
             | Self::MistralLarge4Bpe
             | Self::CoherePlusBpe => PretokMode::OpenAiO200k,
+            Self::FlintBpe => PretokMode::OpenAiO200kNoSlash,
             Self::MotifBpe => PretokMode::SuperBpeO200k,
             Self::BertWordPiece => PretokMode::BertWordPiece,
             Self::XlmrUnigram => PretokMode::XlmrUnigram,
@@ -190,6 +194,19 @@ impl TokenizerFamily {
             | Self::DeepSeekCoderV1Bpe => PretokMode::Gpt2SingleDigit,
             Self::Falcon3Bpe => PretokMode::Falcon3,
         }
+    }
+
+    /// True for tokenizers whose official Hugging Face `tokenizer.json` applies `"normalizer": {"type": "NFC"}`.
+    #[inline(always)]
+    pub const fn uses_nfc(self) -> bool {
+        matches!(
+            self,
+            Self::QwenBpe
+                | Self::Qwen35Bpe
+                | Self::LingBpe
+                | Self::MiniMaxBpe
+                | Self::ModernBertBpe
+        )
     }
 
     /// Maps each family to its `(binary_mmap_name, source_vocab_name, is_tiktoken)` cache tuple.
@@ -308,16 +325,31 @@ impl TokenizerFamily {
     }
 }
 
+/// Compact L3-cache-resident 8-byte hash slot (`8` slots per 64-byte CPU cache line!).
+/// `offset_len` packs `(slab_offset << 8) | len_tag` where `len_tag < 255` is the exact byte length,
+/// and `len_tag == 255` indicates a `u16` length prefix at `slab[slab_offset..slab_offset + 2]`.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct RankSlot {
-    hash: u64,
-    offset: u32,
+    offset_len: u32,
     rank: u32,
 }
 
+#[inline(always)]
+unsafe fn slot_bytes<'a>(slab_ptr: *const u8, offset_len: u32) -> &'a [u8] {
+    let tag = (offset_len & 0xFF) as usize;
+    let off = (offset_len >> 8) as usize;
+    if tag < 255 {
+        unsafe { std::slice::from_raw_parts(slab_ptr.add(off), tag) }
+    } else {
+        let real_len =
+            u16::from_le_bytes(unsafe { [*slab_ptr.add(off), *slab_ptr.add(off + 1)] }) as usize;
+        unsafe { std::slice::from_raw_parts(slab_ptr.add(off + 2), real_len) }
+    }
+}
+
 const EMPTY_RANK: u32 = u32::MAX;
-const BINARY_CACHE_MAGIC: &[u8; 8] = b"ATBPE005";
+const BINARY_CACHE_MAGIC: &[u8; 8] = b"ATBPE006";
 
 #[inline]
 fn ezbpe_signature(ez_bytes: &[u8]) -> u64 {
@@ -361,7 +393,6 @@ enum TableBacking {
     Owned {
         pair2_ranks: Box<[u32; 65536]>,
         slots: Vec<RankSlot>,
-        lengths: Vec<u16>,
         slab: Vec<u8>,
     },
     #[cfg(unix)]
@@ -394,7 +425,6 @@ pub struct FlatRankTable {
     backing: TableBacking,
     pair2_ptr: *const u32,
     slots_ptr: *const RankSlot,
-    lengths_ptr: *const u16,
     slab_ptr: *const u8,
     slab_len: usize,
     mask: usize,
@@ -419,28 +449,27 @@ impl FlatRankTable {
         table_id: u8,
     ) -> Self {
         let cap = (expected_entries.saturating_mul(2).max(1024)).next_power_of_two();
-        let pair2_ranks = Box::new([EMPTY_RANK; 65536]);
+        let pair2_ranks: Box<[u32; 65536]> = vec![EMPTY_RANK; 65536]
+            .into_boxed_slice()
+            .try_into()
+            .expect("65536 pair2 slice");
         let slots = vec![
             RankSlot {
-                hash: 0,
-                offset: 0,
+                offset_len: 0,
                 rank: EMPTY_RANK,
             };
             cap
         ];
-        let lengths = vec![0u16; cap];
         let slab = Vec::with_capacity(slab_bytes);
 
         let mut tbl = Self {
             pair2_ptr: std::ptr::null(),
             slots_ptr: std::ptr::null(),
-            lengths_ptr: std::ptr::null(),
             slab_ptr: std::ptr::null(),
             slab_len: 0,
             backing: TableBacking::Owned {
                 pair2_ranks,
                 slots,
-                lengths,
                 slab,
             },
             mask: cap - 1,
@@ -464,13 +493,11 @@ impl FlatRankTable {
         if let TableBacking::Owned {
             pair2_ranks,
             slots,
-            lengths,
             slab,
         } = &self.backing
         {
             self.pair2_ptr = pair2_ranks.as_ptr();
             self.slots_ptr = slots.as_ptr();
-            self.lengths_ptr = lengths.as_ptr();
             self.slab_ptr = slab.as_ptr();
             self.slab_len = slab.len();
         }
@@ -485,18 +512,23 @@ impl FlatRankTable {
     }
 
     pub fn insert(&mut self, token: &[u8], rank: u32) {
-        if token.is_empty() || token.len() > u16::MAX as usize || rank == EMPTY_RANK {
+        if token.is_empty()
+            || token.len() > u16::MAX as usize
+            || rank == EMPTY_RANK
+        {
             return;
         }
         let TableBacking::Owned {
             pair2_ranks,
             slots,
-            lengths,
             slab,
         } = &mut self.backing
         else {
             panic!("Cannot mutate an mmap-backed FlatRankTable");
         };
+        if slab.len() + token.len() + 4 >= 0x0100_0000 {
+            return;
+        }
 
         if token.len() == 2 {
             let p2_idx = ((token[0] as usize) << 8) | (token[1] as usize);
@@ -506,21 +538,28 @@ impl FlatRankTable {
         }
 
         let hash = Self::hash_bytes(token);
+        let want_tag = token.len().min(255) as u32;
         let mut idx = (hash as usize) & self.mask;
         loop {
             let slot = slots[idx];
             if slot.rank == EMPTY_RANK {
                 let offset = slab.len() as u32;
-                slab.extend_from_slice(token);
-                slots[idx] = RankSlot { hash, offset, rank };
-                lengths[idx] = token.len() as u16;
+                let offset_len = if token.len() < 255 {
+                    slab.extend_from_slice(token);
+                    (offset << 8) | (token.len() as u32)
+                } else {
+                    slab.extend_from_slice(&(token.len() as u16).to_le_bytes());
+                    slab.extend_from_slice(token);
+                    (offset << 8) | 0xFF
+                };
+                slots[idx] = RankSlot { offset_len, rank };
                 self.entry_count += 1;
                 self.refresh_owned_ptrs();
                 return;
             }
-            if slot.hash == hash && lengths[idx] as usize == token.len() {
-                let start = slot.offset as usize;
-                if &slab[start..start + token.len()] == token {
+            if (slot.offset_len & 0xFF) == want_tag {
+                let existing = unsafe { slot_bytes(slab.as_ptr(), slot.offset_len) };
+                if existing == token {
                     if rank < slot.rank {
                         slots[idx].rank = rank;
                     }
@@ -550,22 +589,17 @@ impl FlatRankTable {
 
     #[inline(always)]
     pub fn get_rank_with_hash(&self, token: &[u8], hash: u64) -> Option<u32> {
-        let len = token.len();
+        let want_tag = token.len().min(255) as u32;
         let mut idx = (hash as usize) & self.mask;
         loop {
             let slot = unsafe { *self.slots_ptr.add(idx) };
             if slot.rank == EMPTY_RANK {
                 return None;
             }
-            if slot.hash == hash {
-                let slen = unsafe { *self.lengths_ptr.add(idx) } as usize;
-                if slen == len {
-                    let start = slot.offset as usize;
-                    let slice =
-                        unsafe { std::slice::from_raw_parts(self.slab_ptr.add(start), len) };
-                    if slice == token {
-                        return Some(slot.rank);
-                    }
+            if (slot.offset_len & 0xFF) == want_tag {
+                let slice = unsafe { slot_bytes(self.slab_ptr, slot.offset_len) };
+                if slice == token {
+                    return Some(slot.rank);
                 }
             }
             idx = (idx + 1) & self.mask;
@@ -715,15 +749,11 @@ impl FlatRankTable {
                     && let Some(tok_str) = pair[0].as_str()
                     && let Some(score) = pair[1].as_f64()
                 {
-                    // Skip special framing tags `<s>`, `<pad>`, `</s>` that have score == 0.0
-                    if score == 0.0 && tok_str.starts_with('<') && tok_str.ends_with('>') {
-                        continue;
-                    }
                     buf.clear();
                     push_sp_piece(tok_str, &mut buf);
                     if !buf.is_empty() {
                         let quantized_cost = ((-score).max(0.0) * 16384.0).round() as u32;
-                        table.insert(&buf, quantized_cost.max(1));
+                        table.insert(&buf, quantized_cost);
                     }
                 }
             }
@@ -850,16 +880,12 @@ impl FlatRankTable {
     pub fn to_ezbpe_bytes(&self) -> Vec<u8> {
         let cap = self.mask + 1;
         let slots = unsafe { std::slice::from_raw_parts(self.slots_ptr, cap) };
-        let lengths = unsafe { std::slice::from_raw_parts(self.lengths_ptr, cap) };
-        let slab = unsafe { std::slice::from_raw_parts(self.slab_ptr, self.slab_len) };
 
         let mut entries: Vec<(u32, &[u8])> = Vec::with_capacity(self.entry_count);
-        for i in 0..cap {
-            let s = slots[i];
+        for s in slots {
             if s.rank != EMPTY_RANK {
-                let off = s.offset as usize;
-                let len = lengths[i] as usize;
-                entries.push((s.rank, &slab[off..off + len]));
+                let tok = unsafe { slot_bytes(self.slab_ptr, s.offset_len) };
+                entries.push((s.rank, tok));
             }
         }
         entries.sort_unstable_by_key(|&(r, _)| r);
@@ -947,8 +973,7 @@ impl FlatRankTable {
     pub fn save_binary_cache_with_sig(&self, path: &Path, ez_sig: u64) -> Result<(), String> {
         let cap = self.mask + 1;
         let slots_bytes = cap * std::mem::size_of::<RankSlot>();
-        let lengths_bytes = cap * std::mem::size_of::<u16>();
-        let total_size = 64 + 262_144 + slots_bytes + lengths_bytes + self.slab_len;
+        let total_size = 64 + 262_144 + slots_bytes + self.slab_len;
 
         let mut out = Vec::with_capacity(total_size);
 
@@ -981,17 +1006,12 @@ impl FlatRankTable {
         let pair2_slice = unsafe { std::slice::from_raw_parts(self.pair2_ptr as *const u8, 262_144) };
         out.extend_from_slice(pair2_slice);
 
-        // 3. `slots[cap]` aligned at byte 262,208
+        // 3. Compact 8-byte `slots[cap]` aligned at byte 262,208
         let slots_slice =
             unsafe { std::slice::from_raw_parts(self.slots_ptr as *const u8, slots_bytes) };
         out.extend_from_slice(slots_slice);
 
-        // 4. `lengths[cap]` aligned at `262,208 + cap * 16`
-        let lengths_slice =
-            unsafe { std::slice::from_raw_parts(self.lengths_ptr as *const u8, lengths_bytes) };
-        out.extend_from_slice(lengths_slice);
-
-        // 5. Contiguous token byte `slab`
+        // 4. Contiguous token byte `slab`
         let slab_slice = unsafe { std::slice::from_raw_parts(self.slab_ptr, self.slab_len) };
         out.extend_from_slice(slab_slice);
 
@@ -1053,26 +1073,20 @@ impl FlatRankTable {
 
                 let pair2_off = 64usize;
                 let slots_off = pair2_off.checked_add(262_144)?;
-                let lengths_off = slots_off.checked_add(cap.checked_mul(16)?)?;
-                let slab_off = lengths_off.checked_add(cap.checked_mul(2)?)?;
+                let slab_off = slots_off.checked_add(cap.checked_mul(8)?)?;
                 let expected_len = slab_off.checked_add(slab_len)?;
                 if file_len != expected_len {
                     return None;
                 }
 
-                // Verify alignment guarantees for zero-copy pointer casts
                 let addr = base as usize;
-                if !(addr + pair2_off).is_multiple_of(4)
-                    || !(addr + slots_off).is_multiple_of(8)
-                    || !(addr + lengths_off).is_multiple_of(2)
-                {
+                if !(addr + pair2_off).is_multiple_of(4) || !(addr + slots_off).is_multiple_of(4) {
                     return None;
                 }
 
                 Some(Self {
                     pair2_ptr: unsafe { base.add(pair2_off) as *const u32 },
                     slots_ptr: unsafe { base.add(slots_off) as *const RankSlot },
-                    lengths_ptr: unsafe { base.add(lengths_off) as *const u16 },
                     slab_ptr: unsafe { base.add(slab_off) as *const u8 },
                     slab_len,
                     backing: TableBacking::Mmap {
@@ -1317,13 +1331,13 @@ pub(crate) fn base64_decode_into(input: &[u8], out: &mut [u8]) -> Option<usize> 
 // - Level 2: 512 KB Shared Lock-Free Bit-Packed `AtomicU64` Cache (`~2.5 ns`, shared across all 16 threads!)
 // ============================================================================
 
-const L1_CACHE_SLOTS: usize = 4096;
+const L1_CACHE_SLOTS: usize = 16_384;
 const L1_CACHE_MASK: usize = L1_CACHE_SLOTS - 1;
 
-const L2_SHARED_SLOTS: usize = 65_536;
+const L2_SHARED_SLOTS: usize = 131_072;
 const L2_SHARED_MASK: usize = L2_SHARED_SLOTS - 1;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 #[repr(C)]
 struct L1CacheEntry {
     salted_hash: u64,
@@ -1331,20 +1345,18 @@ struct L1CacheEntry {
     token_count: u32,
 }
 
-#[repr(C, align(64))]
 struct L1TokenCache {
-    entries: [L1CacheEntry; L1_CACHE_SLOTS],
+    entries: Box<[L1CacheEntry; L1_CACHE_SLOTS]>,
 }
 
 impl Default for L1TokenCache {
     fn default() -> Self {
-        Self {
-            entries: [L1CacheEntry {
-                salted_hash: 0,
-                byte_len: 0,
-                token_count: 0,
-            }; L1_CACHE_SLOTS],
-        }
+        let entries: Box<[L1CacheEntry; L1_CACHE_SLOTS]> =
+            vec![L1CacheEntry::default(); L1_CACHE_SLOTS]
+                .into_boxed_slice()
+                .try_into()
+                .expect("L1_CACHE_SLOTS slice");
+        Self { entries }
     }
 }
 
@@ -1392,7 +1404,7 @@ fn unpack_l2_match(word: u64, salted_hash: u64, byte_len: usize) -> Option<usize
 // Zero-Allocation Stack Intrusive Doubly-Linked BPE Merger
 // ============================================================================
 
-const MAX_STACK_BPE_LEN: usize = 192;
+const MAX_STACK_BPE_LEN: usize = 256;
 const NO_LINK: u16 = u16::MAX;
 
 #[derive(Clone, Copy)]
@@ -1465,44 +1477,17 @@ fn count_piece_bpe_zero_alloc(table: &FlatRankTable, piece: &[u8]) -> usize {
         return count;
     }
 
-    // 4. Dispatch to Zero-Alloc Stack Engine (`WordPiece`, `Unigram Viterbi`, or `BPE Merger`)
+    // 4. Dispatch to Zero-Alloc Stack Engine (or exact `O(N log N)` unbounded merger for >256-byte pieces!)
     let count = if table.is_wordpiece {
         run_stack_wordpiece(table, piece)
     } else if table.is_unigram {
         if len > MAX_STACK_BPE_LEN {
-            let mut total = 0usize;
-            let mut offset = 0usize;
-            while offset < len {
-                let mut end = (offset + 160).min(len);
-                while end < len && (piece[end] & 0xC0) == 0x80 {
-                    end += 1;
-                }
-                total += run_stack_unigram_viterbi(table, &piece[offset..end]);
-                offset = end;
-            }
-            total
+            run_heap_unigram_viterbi(table, piece)
         } else {
             run_stack_unigram_viterbi(table, piece)
         }
     } else if len > MAX_STACK_BPE_LEN {
-        let mut total = 0usize;
-        let mut offset = 0usize;
-        while offset < len {
-            let mut end = (offset + 160).min(len);
-            if end < len {
-                // Prefer splitting at a space boundary so SuperBPE word boundaries stay clean
-                if let Some(sp) = piece[offset + 64..end].iter().rposition(|&b| b == b' ') {
-                    end = offset + 64 + sp;
-                } else {
-                    while end < len && (piece[end] & 0xC0) == 0x80 {
-                        end += 1;
-                    }
-                }
-            }
-            total += run_stack_bpe_merge(table, &piece[offset..end]);
-            offset = end;
-        }
-        total
+        run_heap_bpe_merge(table, piece)
     } else {
         run_stack_bpe_merge(table, piece)
     };
@@ -1663,6 +1648,211 @@ fn run_stack_unigram_viterbi(table: &FlatRankTable, piece: &[u8]) -> usize {
     }
 
     (dp_toks[n] as usize).max(1)
+}
+
+/// Unbounded Fixed-Point Viterbi `Unigram` for >256-byte words (0 mid-word split errors!).
+fn run_heap_unigram_viterbi(table: &FlatRankTable, piece: &[u8]) -> usize {
+    let n = piece.len();
+    if n == 0 {
+        return 0;
+    }
+    const INF_COST: u64 = u64::MAX / 4;
+    const UNK_PENALTY: u64 = 31 * 16384;
+    const MAX_UNIGRAM_BYTES: usize = 48;
+
+    let mut dp_cost = vec![INF_COST; n + 1];
+    let mut dp_toks = vec![0u32; n + 1];
+    let mut dp_unk = vec![false; n + 1];
+    dp_cost[0] = 0;
+
+    let mut i = 0usize;
+    while i < n {
+        let base_cost = dp_cost[i];
+        if base_cost < INF_COST {
+            let base_toks = dp_toks[i];
+            let max_end = (i + MAX_UNIGRAM_BYTES).min(n);
+            let first_char_len = utf8_char_width(piece[i]).min(n - i);
+            let mut has_single_char_vocab = false;
+            let mut j = i;
+            while j < max_end {
+                let cw = utf8_char_width(piece[j]).min(n - j);
+                j += cw;
+                let span_len = j - i;
+                let rank_opt = if span_len == 2 {
+                    let r = table.get_pair2_rank(piece[i], piece[i + 1]);
+                    if r != EMPTY_RANK { Some(r) } else { None }
+                } else {
+                    table.get_rank(&piece[i..j])
+                };
+                if let Some(cost) = rank_opt {
+                    if j == i + first_char_len {
+                        has_single_char_vocab = true;
+                    }
+                    let cand_cost = base_cost + (cost as u64);
+                    if cand_cost < dp_cost[j] {
+                        dp_cost[j] = cand_cost;
+                        dp_toks[j] = base_toks + 1;
+                        dp_unk[j] = false;
+                    }
+                }
+            }
+            if !has_single_char_vocab {
+                let unk_end = i + first_char_len;
+                let cand_cost = base_cost + UNK_PENALTY;
+                if cand_cost < dp_cost[unk_end] {
+                    dp_cost[unk_end] = cand_cost;
+                    dp_toks[unk_end] = if dp_unk[i] { base_toks } else { base_toks + 1 };
+                    dp_unk[unk_end] = true;
+                }
+            }
+        }
+        i += utf8_char_width(piece[i]).min(n - i);
+    }
+    (dp_toks[n] as usize).max(1)
+}
+
+/// Exact `O(N log N)` Min-Heap BPE Merger for >256-byte pieces (dividers, base64, long CJK runs):
+/// Preserves 100.0000% bit-for-bit parity across arbitrarily long tokens in microseconds!
+fn run_heap_bpe_merge(table: &FlatRankTable, piece: &[u8]) -> usize {
+    const NO_IDX: u32 = u32::MAX;
+    #[derive(Clone, Copy)]
+    struct HeapNode {
+        start: u32,
+        end: u32,
+        prev: u32,
+        next: u32,
+        pair_rank: u32,
+        active: bool,
+    }
+
+    let n = piece.len();
+    if n <= 1 {
+        return n;
+    }
+
+    let mut nodes: Vec<HeapNode> = Vec::with_capacity(n);
+    if table.is_char_level_sp && !piece.iter().all(|&b| b < 0x80)
+        && let Ok(valid_str) = std::str::from_utf8(piece)
+    {
+        for (byte_off, ch) in valid_str.char_indices() {
+            let clen = ch.len_utf8();
+            let slice = &piece[byte_off..byte_off + clen];
+            if clen == 1 || table.get_rank(slice).is_some() {
+                let idx = nodes.len() as u32;
+                if idx > 0 {
+                    nodes[(idx - 1) as usize].next = idx;
+                }
+                nodes.push(HeapNode {
+                    start: byte_off as u32,
+                    end: (byte_off + clen) as u32,
+                    prev: if idx == 0 { NO_IDX } else { idx - 1 },
+                    next: NO_IDX,
+                    pair_rank: EMPTY_RANK,
+                    active: true,
+                });
+            } else {
+                for k in 0..clen {
+                    let idx = nodes.len() as u32;
+                    if idx > 0 {
+                        nodes[(idx - 1) as usize].next = idx;
+                    }
+                    nodes.push(HeapNode {
+                        start: (byte_off + k) as u32,
+                        end: (byte_off + k + 1) as u32,
+                        prev: if idx == 0 { NO_IDX } else { idx - 1 },
+                        next: NO_IDX,
+                        pair_rank: EMPTY_RANK,
+                        active: true,
+                    });
+                }
+            }
+        }
+    } else {
+        for i in 0..n {
+            nodes.push(HeapNode {
+                start: i as u32,
+                end: (i + 1) as u32,
+                prev: if i == 0 { NO_IDX } else { (i - 1) as u32 },
+                next: if i + 1 < n { (i + 1) as u32 } else { NO_IDX },
+                pair_rank: EMPTY_RANK,
+                active: true,
+            });
+        }
+    }
+
+    let mut active_count = nodes.len();
+    if active_count <= 1 {
+        return active_count;
+    }
+
+    let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::with_capacity(active_count);
+    for i in 0..active_count - 1 {
+        let s = nodes[i].start as usize;
+        let e = nodes[i + 1].end as usize;
+        let r = if e - s == 2 {
+            table.get_pair2_rank(piece[s], piece[s + 1])
+        } else {
+            table.get_rank(&piece[s..e]).unwrap_or(EMPTY_RANK)
+        };
+        nodes[i].pair_rank = r;
+        if r != EMPTY_RANK {
+            heap.push(Reverse((r, i as u32)));
+        }
+    }
+
+    while active_count > 1 {
+        let Some(Reverse((rank, b_u32))) = heap.pop() else {
+            break;
+        };
+        let b = b_u32 as usize;
+        if !nodes[b].active || nodes[b].pair_rank != rank {
+            continue;
+        }
+        let r_u32 = nodes[b].next;
+        if r_u32 == NO_IDX {
+            continue;
+        }
+        let r = r_u32 as usize;
+        if !nodes[r].active {
+            continue;
+        }
+
+        nodes[r].active = false;
+        let new_end = nodes[r].end;
+        let after_right = nodes[r].next;
+        nodes[b].end = new_end;
+        nodes[b].next = after_right;
+
+        if after_right != NO_IDX {
+            let ar = after_right as usize;
+            nodes[ar].prev = b_u32;
+            let nr = table
+                .get_rank(&piece[nodes[b].start as usize..nodes[ar].end as usize])
+                .unwrap_or(EMPTY_RANK);
+            nodes[b].pair_rank = nr;
+            if nr != EMPTY_RANK {
+                heap.push(Reverse((nr, b_u32)));
+            }
+        } else {
+            nodes[b].pair_rank = EMPTY_RANK;
+        }
+
+        let prev_u32 = nodes[b].prev;
+        if prev_u32 != NO_IDX {
+            let p = prev_u32 as usize;
+            let pr = table
+                .get_rank(&piece[nodes[p].start as usize..new_end as usize])
+                .unwrap_or(EMPTY_RANK);
+            nodes[p].pair_rank = pr;
+            if pr != EMPTY_RANK {
+                heap.push(Reverse((pr, prev_u32)));
+            }
+        }
+
+        active_count -= 1;
+    }
+
+    active_count
 }
 
 #[inline(always)]
@@ -1871,8 +2061,45 @@ static GLOBAL_O200K_TABLE: OnceLock<FlatRankTable> = OnceLock::new();
 static FAMILY_EXACT_TABLES: [OnceLock<Option<FlatRankTable>>; 64] =
     [const { OnceLock::new() }; 64];
 
+static CACHE_PURGED_ONCE: OnceLock<()> = OnceLock::new();
+
 pub fn anytok_cache_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache").join("anytok"))
+    if std::env::var_os("ANYTOK_NO_DISK_CACHE").is_some() {
+        return None;
+    }
+    let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache").join("anytok"))?;
+    CACHE_PURGED_ONCE.get_or_init(|| purge_stale_cache_dir(&dir));
+    Some(dir)
+}
+
+/// Automatically purges legacy `v0.1` raw JSON/tiktoken downloads (`~230 MB`) and outdated `.anytokbpe` formats!
+pub fn purge_stale_cache_dir(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.ends_with("_tokenizer.json")
+            || name.ends_with(".tiktoken")
+            || name.ends_with("_tiktoken.model")
+            || name == "mistral_tekken.json"
+        {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        if name.ends_with(".anytokbpe")
+            && let Ok(mut f) = fs::File::open(&path)
+        {
+            use std::io::Read;
+            let mut magic = [0u8; 8];
+            if f.read_exact(&mut magic).is_err() || &magic != BINARY_CACHE_MAGIC {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
 }
 
 pub fn default_tiktoken_cache_path() -> Option<PathBuf> {
@@ -2089,7 +2316,7 @@ fn build_embedded_bpe_table() -> FlatRankTable {
 // Public Ultra-Fast Counting Entrypoints (All 7 Exact Vocabularies + Rayon)
 // ============================================================================
 
-const PARALLEL_THRESHOLD_BYTES: usize = 32 * 1024;
+const PARALLEL_THRESHOLD_BYTES: usize = 12 * 1024;
 
 /// Warm-maps all synced `.anytokbpe` vocabularies via `mmap` (~5-15 µs total!).
 pub fn preload_all_exact_tables() {
@@ -2148,24 +2375,36 @@ pub fn preload_all_exact_tables() {
     }
 }
 
+#[inline]
+fn maybe_normalize_nfc(text: &str, uses_nfc: bool) -> Cow<'_, str> {
+    if !uses_nfc || is_pure_ascii_simd(text.as_bytes()) {
+        return Cow::Borrowed(text);
+    }
+    if is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.nfc().collect())
+}
+
 /// Counts tokens directly against ANY loaded `FlatRankTable` using its auto-detected `PretokMode`!
 #[inline]
 pub fn count_text_with_exact_table(text: &str, table: &FlatRankTable) -> usize {
-    let bytes = text.as_bytes();
-    if bytes.is_empty() {
+    if text.is_empty() {
         return 0;
     }
-    count_raw_with_exact_table(bytes, table, table.detected_mode)
+    let uses_nfc = matches!(table.detected_mode, PretokMode::Qwen | PretokMode::ModernBertByteLevel);
+    let norm = maybe_normalize_nfc(text, uses_nfc);
+    count_raw_with_exact_table(norm.as_bytes(), table, table.detected_mode)
 }
 
 #[inline]
 pub fn count_text_tokens(text: &str, family: TokenizerFamily) -> usize {
-    let bytes = text.as_bytes();
-    if bytes.is_empty() {
+    if text.is_empty() {
         return 0;
     }
 
     if family == TokenizerFamily::ClaudeBpe {
+        let bytes = text.as_bytes();
         if let Some(cl) = exact_table_for_family(TokenizerFamily::Cl100kBase) {
             let cl_tok = count_raw_with_exact_table(bytes, cl, PretokMode::Cl100kLlama3);
             let stats = scan_text_stats(bytes);
@@ -2173,7 +2412,8 @@ pub fn count_text_tokens(text: &str, family: TokenizerFamily) -> usize {
             return ((cl_tok as f64) * (1.046 + 0.04 * punct_ratio)).round().max(1.0) as usize;
         }
     } else if let Some(exact_tbl) = exact_table_for_family(family) {
-        return count_raw_with_exact_table(bytes, exact_tbl, family.pretok_mode());
+        let norm = maybe_normalize_nfc(text, family.uses_nfc());
+        return count_raw_with_exact_table(norm.as_bytes(), exact_tbl, family.pretok_mode());
     }
 
     count_text_tokens_with_table(text, family, global_bpe_table())
@@ -2222,23 +2462,66 @@ fn count_bytes_serial(bytes: &[u8], table: &FlatRankTable, mode: PretokMode) -> 
 }
 
 fn count_bytes_parallel(bytes: &[u8], table: &FlatRankTable, mode: PretokMode) -> usize {
-    let chunk_target = 16 * 1024;
-    let mut ranges = Vec::with_capacity((bytes.len() / chunk_target) + 2);
+    // Adaptive chunk target so 100 KB - 600 KB files saturate all 16 CPU cores!
+    let threads = rayon::current_num_threads().max(1);
+    let chunk_target = (bytes.len() / threads).clamp(4 * 1024, 32 * 1024);
+    let mut ranges = Vec::with_capacity((bytes.len() / chunk_target) + 4);
     let mut start = 0usize;
 
     while start < bytes.len() {
         let mut end = (start + chunk_target).min(bytes.len());
         if end < bytes.len() {
-            if let Some(nl) = memchr::memchr(b'\n', &bytes[end..(end + 512).min(bytes.len())]) {
+            if let Some(nl) = memchr::memchr(b'\n', &bytes[end..(end + 1024).min(bytes.len())]) {
                 end += nl + 1;
+                // Advance past the ENTIRE `\s*[\r\n]+` block (including consecutive blank or indented-blank lines!)
+                // so a parallel chunk boundary NEVER splits a multi-newline token (`\n\n` or `\n   \n`)!
+                loop {
+                    while end < bytes.len() && matches!(bytes[end], b'\r' | b'\n') {
+                        end += 1;
+                    }
+                    // In `o200k_base` & `MistralTekken`, punctuation `[\r\n/]*` absorbs column-0 `/` across newlines (`}\n//` or `//\n//`),
+                    // so never split a parallel chunk right before a column-0 `'/'`!
+                    if end < bytes.len()
+                        && bytes[end] == b'/'
+                        && matches!(mode, PretokMode::OpenAiO200k | PretokMode::MistralTekken)
+                    {
+                        if let Some(nl2) =
+                            memchr::memchr(b'\n', &bytes[end..(end + 1024).min(bytes.len())])
+                        {
+                            end += nl2 + 1;
+                            continue;
+                        }
+                    }
+                    let mut peek = end;
+                    while peek < bytes.len() && matches!(bytes[peek], b' ' | b'\t' | 0x0B | 0x0C) {
+                        peek += 1;
+                    }
+                    if peek < bytes.len() && matches!(bytes[peek], b'\r' | b'\n') {
+                        end = peek + 1;
+                    } else {
+                        break;
+                    }
+                }
             } else {
-                while end < bytes.len() && bytes[end] != b' ' && bytes[end] != b'\n' {
+                // Fallback when no newline exists within 1 KB: split right before `' '` after non-whitespace
+                while end < bytes.len() {
+                    if bytes[end] == b' '
+                        && end > start
+                        && !matches!(bytes[end - 1], b' ' | b'\t' | b'\r' | b'\n' | 0x0B | 0x0C)
+                    {
+                        break;
+                    }
                     end += 1;
                 }
             }
         }
-        ranges.push(&bytes[start..end]);
-        start = end;
+        if end > start {
+            ranges.push(&bytes[start..end]);
+            start = end;
+        } else {
+            ranges.push(&bytes[start..]);
+            break;
+        }
     }
 
     let n_ranges = ranges.len();

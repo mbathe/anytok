@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/mbathe/anytok"
@@ -26,6 +26,8 @@ rustc-hash = "2.1"
 memchr = "2.7"
 rayon = "1.10"
 miniz_oxide = "0.8"
+unicode-normalization = "0.1"
+unicode-general-category = "1.0"
 
 [profile.release]
 opt-level = 3

@@ -1,6 +1,8 @@
-//! Zero-copy C-ABI FFI (`libanytok.so` / `libanytok.a`) for Go (CGO), C/C++, Zig, .NET, Java, and PHP.
+//! Zero-copy, panic-proof C-ABI FFI (`libanytok.so` / `libanytok.a`) for Go (CGO), C/C++, Zig, .NET, Java, and PHP.
+//! Every `extern "C"` boundary is wrapped in `std::panic::catch_unwind` so no Rust panic can ever crash a Go host runtime.
 
 use std::ffi::{CString, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::slice;
 use std::str;
@@ -15,6 +17,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 static VERSION_CSTR: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
+
+/// Error code returned by integer FFI functions when a Rust panic is safely caught at the FFI boundary.
+pub const ANYTOK_ERR_PANIC: i64 = -2;
 
 #[inline]
 unsafe fn slice_to_str<'a>(ptr: *const u8, len: usize) -> Result<&'a str, String> {
@@ -56,6 +61,20 @@ fn into_c_json<T: Serialize>(res: Result<T, String>, out_len: *mut usize) -> *mu
     }
 }
 
+fn guarded_c_json<T, F>(out_len: *mut usize, f: F) -> *mut c_char
+where
+    T: Serialize,
+    F: FnOnce() -> Result<T, String>,
+{
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(res) => into_c_json(res, out_len),
+        Err(_) => into_c_json::<Value>(
+            Err("internal rust panic safely caught at FFI boundary".to_string()),
+            out_len,
+        ),
+    }
+}
+
 fn parse_payload_str(raw: &str) -> NormalizedPayload {
     if let Ok(v) = serde_json::from_str::<Value>(raw)
         && v.is_object()
@@ -72,10 +91,11 @@ pub extern "C" fn anytok_version() -> *const c_char {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn anytok_sync() {
-    preload_all_exact_tables();
+    let _ = catch_unwind(preload_all_exact_tables);
 }
 
 /// Zero-copy raw text token count directly on caller memory (`0` `C.CString` allocations in Go!).
+/// Returns `>= 0` on success, `-1` on invalid UTF-8 / unknown model, or `-2` if an internal panic was caught.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn anytok_count_raw_slice(
     text_ptr: *const u8,
@@ -83,17 +103,22 @@ pub unsafe extern "C" fn anytok_count_raw_slice(
     model_ptr: *const u8,
     model_len: usize,
 ) -> i64 {
-    let Ok(text) = (unsafe { slice_to_str(text_ptr, text_len) }) else {
-        return -1;
-    };
-    let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
-        return -1;
-    };
-    let model_id = model_opt.unwrap_or("openai/gpt-4o");
-    let Some(spec) = global_registry().resolve(model_id) else {
-        return -1;
-    };
-    count_text_tokens(text, spec.tokenizer) as i64
+    match catch_unwind(AssertUnwindSafe(|| {
+        let Ok(text) = (unsafe { slice_to_str(text_ptr, text_len) }) else {
+            return -1;
+        };
+        let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
+            return -1;
+        };
+        let model_id = model_opt.unwrap_or("openai/gpt-4o");
+        let Some(spec) = global_registry().resolve(model_id) else {
+            return -1;
+        };
+        count_text_tokens(text, spec.tokenizer) as i64
+    })) {
+        Ok(v) => v,
+        Err(_) => ANYTOK_ERR_PANIC,
+    }
 }
 
 /// Multi-core `rayon` parallel batch count across `num_items` caller slices in a single FFI crossing!
@@ -106,38 +131,43 @@ pub unsafe extern "C" fn anytok_count_batch_slices(
     model_len: usize,
     out_counts: *mut u64,
 ) -> i32 {
-    if num_items == 0 {
-        return 0;
-    }
-    if text_ptrs.is_null() || text_lens.is_null() || out_counts.is_null() {
-        return -1;
-    }
-    let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
-        return -1;
-    };
-    let model_id = model_opt.unwrap_or("openai/gpt-4o");
-    let Some(spec) = global_registry().resolve(model_id) else {
-        return -1;
-    };
-    let fam = spec.tokenizer;
-
-    let ptrs = unsafe { slice::from_raw_parts(text_ptrs, num_items) };
-    let lens = unsafe { slice::from_raw_parts(text_lens, num_items) };
-    let mut slices = Vec::with_capacity(num_items);
-    for i in 0..num_items {
-        let Ok(s) = (unsafe { slice_to_str(ptrs[i], lens[i]) }) else {
+    match catch_unwind(AssertUnwindSafe(|| {
+        if num_items == 0 {
+            return 0;
+        }
+        if text_ptrs.is_null() || text_lens.is_null() || out_counts.is_null() {
+            return -1;
+        }
+        let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
             return -1;
         };
-        slices.push(s);
-    }
+        let model_id = model_opt.unwrap_or("openai/gpt-4o");
+        let Some(spec) = global_registry().resolve(model_id) else {
+            return -1;
+        };
+        let fam = spec.tokenizer;
 
-    let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
-    out.par_iter_mut()
-        .zip(slices.par_iter())
-        .for_each(|(dst, s)| {
-            *dst = count_text_tokens(s, fam) as u64;
-        });
-    0
+        let ptrs = unsafe { slice::from_raw_parts(text_ptrs, num_items) };
+        let lens = unsafe { slice::from_raw_parts(text_lens, num_items) };
+        let mut slices = Vec::with_capacity(num_items);
+        for i in 0..num_items {
+            let Ok(s) = (unsafe { slice_to_str(ptrs[i], lens[i]) }) else {
+                return -1;
+            };
+            slices.push(s);
+        }
+
+        let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
+        out.par_iter_mut()
+            .zip(slices.par_iter())
+            .for_each(|(dst, s)| {
+                *dst = count_text_tokens(s, fam) as u64;
+            });
+        0
+    })) {
+        Ok(rc) => rc,
+        Err(_) => -2,
+    }
 }
 
 /// Go CGO `cgocheck`-safe packed multi-core `rayon` batch counter (`0` nested pointers!).
@@ -150,52 +180,57 @@ pub unsafe extern "C" fn anytok_count_batch_packed(
     model_len: usize,
     out_counts: *mut u64,
 ) -> i32 {
-    if num_items == 0 {
-        return 0;
-    }
-    if offsets_ptr.is_null() || out_counts.is_null() {
-        return -1;
-    }
-    let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
-        return -1;
-    };
-    let model_id = model_opt.unwrap_or("openai/gpt-4o");
-    let Some(spec) = global_registry().resolve(model_id) else {
-        return -1;
-    };
-    let fam = spec.tokenizer;
-
-    let offsets = unsafe { slice::from_raw_parts(offsets_ptr, num_items + 1) };
-    let total_bytes = offsets[num_items];
-    if total_bytes > 0 && blob_ptr.is_null() {
-        return -1;
-    }
-    let blob = if total_bytes == 0 {
-        &[][..]
-    } else {
-        unsafe { slice::from_raw_parts(blob_ptr, total_bytes) }
-    };
-
-    let mut slices = Vec::with_capacity(num_items);
-    for i in 0..num_items {
-        let s_off = offsets[i];
-        let e_off = offsets[i + 1];
-        if e_off < s_off || e_off > blob.len() {
+    match catch_unwind(AssertUnwindSafe(|| {
+        if num_items == 0 {
+            return 0;
+        }
+        if offsets_ptr.is_null() || out_counts.is_null() {
             return -1;
         }
-        let Ok(s) = str::from_utf8(&blob[s_off..e_off]) else {
+        let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
             return -1;
         };
-        slices.push(s);
-    }
+        let model_id = model_opt.unwrap_or("openai/gpt-4o");
+        let Some(spec) = global_registry().resolve(model_id) else {
+            return -1;
+        };
+        let fam = spec.tokenizer;
 
-    let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
-    out.par_iter_mut()
-        .zip(slices.par_iter())
-        .for_each(|(dst, s)| {
-            *dst = count_text_tokens(s, fam) as u64;
-        });
-    0
+        let offsets = unsafe { slice::from_raw_parts(offsets_ptr, num_items + 1) };
+        let total_bytes = offsets[num_items];
+        if total_bytes > 0 && blob_ptr.is_null() {
+            return -1;
+        }
+        let blob = if total_bytes == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(blob_ptr, total_bytes) }
+        };
+
+        let mut slices = Vec::with_capacity(num_items);
+        for i in 0..num_items {
+            let s_off = offsets[i];
+            let e_off = offsets[i + 1];
+            if e_off < s_off || e_off > blob.len() {
+                return -1;
+            }
+            let Ok(s) = str::from_utf8(&blob[s_off..e_off]) else {
+                return -1;
+            };
+            slices.push(s);
+        }
+
+        let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
+        out.par_iter_mut()
+            .zip(slices.par_iter())
+            .for_each(|(dst, s)| {
+                *dst = count_text_tokens(s, fam) as u64;
+            });
+        0
+    })) {
+        Ok(rc) => rc,
+        Err(_) => -2,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -208,7 +243,7 @@ pub unsafe extern "C" fn anytok_count_json(
     batch_mode: i32,
     out_len: *mut usize,
 ) -> *mut c_char {
-    let run = || {
+    guarded_c_json(out_len, || {
         let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
         let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?;
         let norm = parse_payload_str(raw);
@@ -221,8 +256,7 @@ pub unsafe extern "C" fn anytok_count_json(
                 ..CostOptions::default()
             },
         )
-    };
-    into_c_json(run(), out_len)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -234,7 +268,7 @@ pub unsafe extern "C" fn anytok_xray_json(
     output_tokens: usize,
     out_len: *mut usize,
 ) -> *mut c_char {
-    let run = || {
+    guarded_c_json(out_len, || {
         let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
         let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?;
         let norm = parse_payload_str(raw);
@@ -246,8 +280,7 @@ pub unsafe extern "C" fn anytok_xray_json(
                 ..CostOptions::default()
             },
         )
-    };
-    into_c_json(run(), out_len)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -258,7 +291,7 @@ pub unsafe extern "C" fn anytok_compare_json(
     output_tokens: usize,
     out_len: *mut usize,
 ) -> *mut c_char {
-    let run = || -> Result<_, String> {
+    guarded_c_json(out_len, || -> Result<_, String> {
         let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
         let norm = parse_payload_str(raw);
         let explicit: Option<Vec<String>> = if all_models != 0 {
@@ -280,8 +313,7 @@ pub unsafe extern "C" fn anytok_compare_json(
                 ..CostOptions::default()
             },
         ))
-    };
-    into_c_json(run(), out_len)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -292,12 +324,11 @@ pub unsafe extern "C" fn anytok_audit_json(
     model_len: usize,
     out_len: *mut usize,
 ) -> *mut c_char {
-    let run = || {
+    guarded_c_json(out_len, || {
         let dir = unsafe { opt_slice_to_str(dir_ptr, dir_len) }?.unwrap_or(".");
         let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?;
         audit_directory(Path::new(dir), model)
-    };
-    into_c_json(run(), out_len)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -310,7 +341,7 @@ pub unsafe extern "C" fn anytok_fit_json(
     max_cost_usd: f64,
     out_len: *mut usize,
 ) -> *mut c_char {
-    let run = || {
+    guarded_c_json(out_len, || {
         let raw = unsafe { slice_to_str(payload_ptr, payload_len) }?;
         let model = unsafe { opt_slice_to_str(model_ptr, model_len) }?.unwrap_or("openai/gpt-4o");
         let val: Value =
@@ -333,20 +364,33 @@ pub unsafe extern "C" fn anytok_fit_json(
                 max_old_tool_result_chars: 1200,
             },
         )
-    };
-    into_c_json(run(), out_len)
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn anytok_list_models_json(out_len: *mut usize) -> *mut c_char {
-    into_c_json(Ok(global_registry().all_models()), out_len)
+    guarded_c_json(out_len, || Ok(global_registry().all_models()))
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn anytok_free_string(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        unsafe {
-            let _ = CString::from_raw(ptr);
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !ptr.is_null() {
+            unsafe {
+                let _ = CString::from_raw(ptr);
+            }
         }
+    }));
+}
+
+/// Test-only FFI entrypoint that intentionally triggers a Rust `panic!()` inside `catch_unwind`
+/// to verify empirically from Go (`go test`) that a Rust panic NEVER crashes the Go process!
+#[unsafe(no_mangle)]
+pub extern "C" fn anytok_test_simulate_panic() -> i32 {
+    match catch_unwind(|| {
+        panic!("simulated rust panic across CGO boundary");
+    }) {
+        Ok(()) => 0,
+        Err(_) => -2,
     }
 }

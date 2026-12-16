@@ -15,7 +15,7 @@ name = "anytok"
 path = "src/main.rs"
 
 [dependencies]
-anytok-core = { version = "0.6.0", path = "../anytok-core" }
+anytok-core = { version = "0.7.0", path = "../anytok-core" }
 serde.workspace = true
 serde_json.workspace = true
 rayon.workspace = true

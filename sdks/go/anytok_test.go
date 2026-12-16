@@ -17,6 +17,22 @@ func TestNativeGoCGO(t *testing.T) {
 		t.Fatal("expected non-empty version")
 	}
 
+	// 1. Verify Rust panic isolation across CGO boundary (never crashes Go process!)
+	if err := anytok.SimulateRustPanicForTest(); err == nil {
+		t.Fatal("expected caught panic error from SimulateRustPanicForTest, got nil")
+	}
+
+	// 2. Verify Claude's Go tab + letter, double-space + digit, and BGE-M3 NFKC cases!
+	if n, err := anytok.CountRaw("\tvar ss []string\n", "deepseek/deepseek-v4-pro"); err != nil || n != 5 {
+		t.Fatalf("expected 5 tokens for Go tab+letter on DeepSeek, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRaw("  1", "qwen/qwen4-max"); err != nil || n != 3 {
+		t.Fatalf("expected 3 tokens for double-space+digit on Qwen, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRaw("« … »", "BAAI/bge-m3"); err != nil || n != 3 {
+		t.Fatalf("expected 3 tokens for BGE-M3 NFKC French typography, got %d (%v)", n, err)
+	}
+
 	n, err := anytok.CountRaw("Bonjour ! Vérification complète de la précision exacte du tokenizer sur tous les modèles.", "inclusionai/ling-3.2-flash")
 	if err != nil {
 		t.Fatalf("CountRaw error: %v", err)

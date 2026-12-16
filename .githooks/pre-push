@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo "[anytok pre-push] Running Rust workspace exactness & boundary test suite..."
+cargo test --workspace --quiet
+if command -v go >/dev/null 2>&1; then
+  echo "[anytok pre-push] Running Go SDK & FFI panic-isolation test suite..."
+  (cd sdks/go && go test ./...)
+fi

@@ -292,3 +292,38 @@ fn test_universal_cloud_ollama_gguf_resolver_and_wordpiece_unigram() {
     assert_eq!(count_text_tokens(fr, TokenizerFamily::LingBpe), 19);
     assert_eq!(count_text_tokens(fr, TokenizerFamily::HunyuanBpe), 21);
 }
+
+#[test]
+fn test_real_file_tabs_spaces_nfkc_and_chunk_boundaries() {
+    use anytok_core::bpe::{TokenizerFamily, count_text_tokens};
+
+    // 1. Go tab indentation (`\t` + letter = 1 piece; `\t\t}` = 3 tokens)
+    assert_eq!(count_text_tokens("\tfmt", TokenizerFamily::DeepSeekBpe), 1);
+    assert_eq!(count_text_tokens("\tfmt", TokenizerFamily::QwenBpe), 1);
+    assert_eq!(count_text_tokens("\tfmt", TokenizerFamily::O200kBase), 1);
+    assert_eq!(count_text_tokens("\t\t}", TokenizerFamily::DeepSeekBpe), 3);
+    assert_eq!(count_text_tokens("\t\t}", TokenizerFamily::QwenBpe), 3);
+
+    // 2. Double space + digit: 3 tokens in Qwen/GLM/o200k/cl100k, 2 tokens in DeepSeek (pre-split `\p{N}{1,3}`)
+    assert_eq!(count_text_tokens("  1", TokenizerFamily::QwenBpe), 3);
+    assert_eq!(count_text_tokens("  1", TokenizerFamily::Qwen35Bpe), 3);
+    assert_eq!(count_text_tokens("  1", TokenizerFamily::GlmBpe), 3);
+    assert_eq!(count_text_tokens("  1", TokenizerFamily::O200kBase), 3);
+    assert_eq!(count_text_tokens("  1", TokenizerFamily::Cl100kBase), 3);
+    assert_eq!(count_text_tokens("  1", TokenizerFamily::DeepSeekBpe), 2);
+
+    // 3. SentencePiece `nmt_nfkc` on BGE-M3 (`« … »`, `\u00A0`, `\u202F`, `2³²-1`, NFD accents)
+    assert_eq!(count_text_tokens("« … »", TokenizerFamily::XlmrUnigram), 3);
+    assert_eq!(count_text_tokens("2³²-1", TokenizerFamily::XlmrUnigram), 2);
+    assert_eq!(count_text_tokens("a\u{00a0}b\u{202f}c", TokenizerFamily::XlmrUnigram), 3);
+    let nfd = "Ve\u{0301}rification comple\u{0300}te de l'e\u{0301}cosyste\u{0300}me franc\u{0327}ais a\u{0300} 100%.";
+    let nfc = "Vérification complète de l'écosystème français à 100%.";
+    assert_eq!(
+        count_text_tokens(nfd, TokenizerFamily::XlmrUnigram),
+        count_text_tokens(nfc, TokenizerFamily::XlmrUnigram)
+    );
+    assert_eq!(
+        count_text_tokens(nfd, TokenizerFamily::QwenBpe),
+        count_text_tokens(nfc, TokenizerFamily::QwenBpe)
+    );
+}

@@ -5,13 +5,15 @@
 package anytok
 
 /*
-#cgo CFLAGS: -I${SRCDIR}/../../include
-#cgo linux LDFLAGS: ${SRCDIR}/../../target/release/libanytok.a -lm -ldl -lpthread
-#cgo darwin LDFLAGS: ${SRCDIR}/../../target/release/libanytok.a -lm -ldl -lpthread
-#cgo windows LDFLAGS: -L${SRCDIR}/../../target/release -lanytok
+#cgo CFLAGS: -I${SRCDIR}/include
+#cgo linux,amd64 LDFLAGS: ${SRCDIR}/prebuilt/linux_amd64/libanytok.a -lm -ldl -lpthread
+#cgo linux,!amd64 LDFLAGS: -lanytok -lm -ldl -lpthread
+#cgo darwin LDFLAGS: -lanytok -lm -ldl -lpthread
+#cgo windows LDFLAGS: -lanytok
 
 #cgo nocallback anytok_version
 #cgo nocallback anytok_sync
+#cgo nocallback anytok_test_simulate_panic
 #cgo noescape anytok_count_raw_slice
 #cgo nocallback anytok_count_raw_slice
 #cgo noescape anytok_count_batch_packed
@@ -29,7 +31,7 @@ package anytok
 #cgo nocallback anytok_list_models_json
 #cgo nocallback anytok_free_string
 
-#include "anytok.h"
+#include "include/anytok.h"
 */
 import "C"
 
@@ -158,6 +160,9 @@ func CountRaw(text string, model string) (int, error) {
 	n := int64(C.anytok_count_raw_slice(tPtr, tLen, mPtr, mLen))
 	runtime.KeepAlive(text)
 	runtime.KeepAlive(model)
+	if n == -2 {
+		return 0, errors.New("anytok: internal rust panic safely caught across FFI boundary")
+	}
 	if n < 0 {
 		return 0, fmt.Errorf("unknown model or invalid UTF-8: %q", model)
 	}
@@ -203,6 +208,9 @@ func CountBatch(texts []string, model string) ([]int, error) {
 	runtime.KeepAlive(blob)
 	runtime.KeepAlive(offsets)
 	runtime.KeepAlive(model)
+	if rc == -2 {
+		return nil, errors.New("anytok: internal rust panic safely caught across FFI boundary")
+	}
 	if rc != 0 {
 		return nil, fmt.Errorf("batch count failed for model %q", model)
 	}
@@ -307,4 +315,14 @@ func ListModels() ([]map[string]any, error) {
 	var outLen C.size_t
 	cstr := C.anytok_list_models_json(&outLen)
 	return decodeFFI[[]map[string]any](cstr, outLen)
+}
+
+// SimulateRustPanicForTest triggers a deliberate Rust `panic!()` inside `catch_unwind` across CGO
+// and verifies that it returns a clean Go error without crashing or aborting the Go host process.
+func SimulateRustPanicForTest() error {
+	rc := int32(C.anytok_test_simulate_panic())
+	if rc == -2 {
+		return errors.New("anytok: internal rust panic safely caught across FFI boundary")
+	}
+	return nil
 }

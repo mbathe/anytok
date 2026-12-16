@@ -10,13 +10,13 @@
 **Ultra-fast, 100% local, zero-latency pre-flight LLM & RAG token counter, multimodal context X-Ray, 809-model cost matrix (100% of OpenRouter, Ollama, Bedrock, Vertex, Azure & RAG Embeddings), and AST-safe budget fitter in Rust.**
 
 > OpenRouter, `genai-prices`, and `models.dev` tell you what an LLM request cost **after** you send it.  
-> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 49 official ByteLevel BPE, SentencePiece, SuperBPE, BERT WordPiece, ModernBERT, and XLM-RoBERTa Unigram Viterbi vocabularies (6.57 million rules across 18 pre-tokenization grammars)** and **809 canonical model specifications + universal multi-cloud/GGUF normalizer**, certified at **100.0000% bit-for-bit parity (`648 / 648` multi-corpus tests, `+0` token error) across all 162 public official Hugging Face repositories covering OpenRouter, Ollama, and RAG** at up to **1.40 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
+> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 49 official ByteLevel BPE, SentencePiece, SuperBPE, BERT WordPiece, ModernBERT, and XLM-RoBERTa Unigram Viterbi vocabularies (6.57 million rules across 19 pre-tokenization & Unicode NFC/NFKC/NFD/nmt_nfkc grammars)** and **810 canonical model specifications + universal multi-cloud/GGUF normalizer**, certified at **100.0000% bit-for-bit parity across 191 real source/doc/translation files (`+0.0000%` drift on Go tabs, multi-space digits, French/CJK Unicode, and blank lines) AND all 162 public official Hugging Face repositories (`648 / 648` tests, `+0` token error)** at up to **1.40 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
 
 ---
 
 ## Core Capabilities
 
-1. **100% Self-Contained Zero-Download Binary (`~36 MB` standalone)** — Embeds all 49 compressed official vocabularies (`crates/anytok-core/vocabs/*.ezbpe`, 6,565,582 exact BPE, SentencePiece, SuperBPE, WordPiece, and Unigram rules) directly in `.rodata`. Works out of the box on completely air-gapped servers with **zero external downloads**, automatically promoting touched vocabularies into signature-verified 64-byte aligned POSIX `mmap` tables (`ATBPE005`, `~11.5 µs` per vocabulary).
+1. **100% Self-Contained Zero-Download Binary (`~37 MB` standalone, `~3.1 MB`/vocab L3-Resident Cache)** — Embeds all 49 compressed official vocabularies (`crates/anytok-core/vocabs/*.ezbpe`, 6,565,586 exact BPE, SentencePiece, SuperBPE, WordPiece, and Unigram rules) directly in `.rodata`. Works out of the box on completely air-gapped servers with **zero external downloads**, lazily promoting only touched vocabularies into compact 8-byte-slot POSIX `mmap` tables (`ATBPE006`, `~3.1 MB` for DeepSeek, `-69%` disk footprint, or `0 bytes` on disk with `ANYTOK_NO_DISK_CACHE=1`).
 2. **Universal Global Coverage: 100% OpenRouter (`473/473`), 100% Ollama (`278/278`), 100% Cloud (`828/828`), Hugging Face GGUF & RAG Embeddings** — Natively resolves OpenRouter ([`docs/OPENROUTER_CATALOG.md`](./docs/OPENROUTER_CATALOG.md)), the full Ollama Library ([`docs/OLLAMA_AND_GLOBAL_CATALOG.md`](./docs/OLLAMA_AND_GLOBAL_CATALOG.md)) including size-aware distillations (`deepseek-r1:14b` -> `QwenBpe` vs `deepseek-r1:70b` -> `Llama3Bpe` vs `deepseek-r1:671b` -> `DeepSeekBpe`), AWS Bedrock (`us.anthropic.claude-...-v1:0`, `221/221`), Google Vertex AI (`@default`, `-maas`, `53/53`), Azure AI Foundry (`104/104`), Fireworks AI (`accounts/fireworks/routers/...`), Cloudflare Workers AI (`@cf/...`), community Hugging Face GGUF/AWQ/MLX repositories (`unsloth/Qwen4-35B-A3B-GGUF`), and RAG Embeddings (`BAAI/bge-m3`, `multilingual-e5`, `jina-embeddings-v3`, `bge-small/base/large`, `nomic-embed-text`, `all-MiniLM`, `text-embedding-3-*`, `Qwen3-Embedding`, `gemini-embedding-001`).
 3. **Prompt X-Ray (`anytok xray`)** — Decomposes any OpenAI, Anthropic, or Gemini JSON request into `System`, `MCP / Tools` (ranked heaviest-first), `Images`, `PDFs`, `Audio/Video`, `History`, and `Framing Overhead`, with automatic SIMD lints for **Prompt-Cache Busters** (dynamic ISO timestamps/UUIDs in system prompts) and oversized images.
 4. **1 Payload → 20 Flagship or All 809 Models Matrix (`anytok compare [--all]`)** — Compares exact model-specific multimodal token counts, context window %, and cached/uncached costs across providers in microseconds.
@@ -24,7 +24,7 @@
 6. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` without ever orphaning a `tool_call` / `tool_result` pair (zero HTTP 400 errors).
 7. **Native Python (`PyO3` ABI3) & Node.js / Bun / TypeScript (`N-API`) SDKs** — Releases the Python GIL (`0.68 ms` vs `tiktoken` `46.0 ms` on 1 MB in Python — **67.6x faster**!) and runs natively in Node.js (`0.99 ms` / MB) and Bun (`0.48 ms` / MB) with full TypeScript `.d.ts` and PEP 561 `.pyi` typings plus multi-core `rayon` batch counting (`count_batch` / `countBatch`).
 8. **Built-in Model Context Protocol Server (`anytok mcp`)** — Zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit` directly to Claude Code, Claude Desktop, Cursor, Windsurf, Zed, Cline, and Antigravity.
-9. **Zero-Alloc Go 1.27.4 SDK (`CGO` Static `libanytok.a` + Pure-Go `CGO_ENABLED=0`), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Statically links `libanytok.a` with Go 1.27 `#cgo noescape` / `#cgo nocallback` intrinsics into a single standalone Go executable (zero `.so` dependencies), counting 4 KB prompts in **`8.67 µs` (`0 B/op`, `0 allocs/op`)** and 1 MB in **`0.442 ms` (`2.37 GB/s`)**, or **`79.8 µs`** over Unix Domain Socket via `anytok serve` for `CGO_ENABLED=0` containers.
+9. **Turnkey Panic-Safe Go 1.27.4 SDK (`go get github.com/mbathe/anytok/sdks/go@v0.7.0` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships a stripped `.llvmbc`-clean static `libanytok.a` directly inside the Go module for zero-setup `go get`, isolates every `extern "C"` boundary with `std::panic::catch_unwind` so a Rust panic can never crash a Go host runtime, and counts 1 MB in **`0.410 ms` (`2.55 GB/s`, `0 B/op`, `0 allocs/op`)**, or **`79.8 µs`** over Unix Domain Socket via `anytok serve` for `CGO_ENABLED=0` containers.
 
 ---
 
@@ -52,6 +52,16 @@ Measured on an AMD Ryzen 9 8945H (16 threads, AVX2, standalone Fat-LTO binary):
 | **`anytok` (Single Model, Demand-Paged `mmap`)** | **`13.7 MB`** *(shared OS page cache)* | **`0 bytes` (`0 mallocs` on hot path; < 1 MB static L1/L2 caches)** |
 | **Official Python + `tiktoken` (`o200k_base`)** | `94.4 MB` *(**6.9x more RAM**)* | Heap `HashMap` + `Vec<u32>` per call |
 | **Official Hugging Face `tokenizers 1.0`** | `114.9 MB` *(**8.4x more RAM**)* | Full deserialized BPE graph + `Encoding` buffers |
+
+### Real-File Corpus Latency & Accuracy (`python3 scripts/verify_real_files.py`)
+
+Verified across **191 real Go stdlib (`.go` with tab indentation), Rust, Python, TypeScript, Markdown, and Unicode NFC/NFKC/NFD torture files** (`191 / 191` exact = **`+0.0000%` drift** across `DeepSeek`, `Qwen 2.5`, `Qwen 3.5/4`, `GLM-5`, `MiMo`, `Mistral Tekken`, `GPT-4o`, `GPT-4`, and `BAAI/bge-m3`). Median latency on real DeepSeek code/doc corpus:
+
+| Real Corpus Size | `anytok v0.7.0` (Warm In-Process) | Speedup vs `anytok v0.6.0` | Exact Token Parity |
+| :--- | ---: | ---: | :--- |
+| **`1,000` characters** | **`0.002 ms` (`2 µs`)** | **15.0x faster** *(vs `0.03 ms`)* | `257 == 257 (+0)` |
+| **`100,000` characters** | **`0.155 ms` (`155 µs`)** | **3.2x faster** *(vs `0.50 ms`)* | `33,608 == 33,608 (+0)` |
+| **`600,000` characters** | **`0.764 ms` (`764 µs`)** | **1.83x faster** *(vs `1.40 ms`)* | `209,445 == 209,445 (+0)` |
 
 ### 1 MB End-to-End Speed vs Official Reference Tokenizers
 
@@ -123,7 +133,7 @@ Every row below was tested directly against its **official upstream reference li
 
 ## How `anytok` Is Engineered Under the Hood
 
-1. **Zero-Deserialization 64-Byte Aligned POSIX `mmap` (`ATBPE005`)**: `anytok sync` unpacks all 49 embedded `.ezbpe` vocabularies (and supports custom `--tokenizer-file` `.tiktoken`, Hugging Face `tokenizer.json`, and Mistral `tekken.json` files across **18 exact pre-tokenization grammars**) into signature-verified flat open-addressed hash tables aligned on 64-byte CPU cache lines. At runtime, demand-paged `mmap(PROT_READ, MAP_PRIVATE)` maps only the requested vocabulary in **~11.5 microseconds** with `0` heap allocations and **13.7 MB Peak RSS**.
+1. **L3-Resident 8-Byte-Slot POSIX `mmap` (`ATBPE006`)**: Touching a model lazily unpacks only its embedded `.ezbpe` vocabulary into a compact 8-byte `RankSlot` open-addressed hash table (`~3.1 MB` for DeepSeek, fitting completely inside CPU L3 cache; `-69%` total disk footprint vs legacy caches, and `0` disk writes when `ANYTOK_NO_DISK_CACHE=1` is set). Custom `--tokenizer-file` `.tiktoken`, Hugging Face `tokenizer.json`, and Mistral `tekken.json` files are supported across **19 exact pre-tokenization & Unicode normalization grammars**.
 2. **Compile-Time SentencePiece Metaspace Inversion (`0` String Rewriting)**: Traditional SentencePiece tokenizers allocate a ~1.5x larger string on every call to replace `' '` (`0x20`) with `'▁'` (`0xE2 0x96 0x81`) and `Prepend("▁")`. `anytok` inverts `'▁' -> ' '` once inside the `.anytokbpe` table at sync time and handles `Prepend("▁")` (Grok, Solar) via a 192-byte stack prefix buffer (`0 mallocs`).
 3. **L2-Resident 256 KB Direct 2-Byte Rank LUT (`pair2_ranks[65536]`)**: Resolves all initial 2-byte BPE ranks in `N - 1` direct array reads (`~0.3 ns`, zero hashing, zero hash probing) and decides any 2-byte piece in O(1).
 4. **Count-Only Stack Intrusive Doubly-Linked BPE Arena (`0 mallocs`)**: Eliminates the `300,000+` element `Vec<u32>` output allocation discarded by `tiktoken` and Hugging Face `tokenizers`.
@@ -167,7 +177,7 @@ cargo build --release -p anytok-cli
 
 ```bash
 # Install prebuilt Linux x86_64 ABI3 wheel directly from GitHub Releases (or build locally via `maturin develop --release`)
-pip install https://github.com/mbathe/anytok/releases/download/v0.6.0/anytok-0.6.0-cp38-abi3-manylinux_2_34_x86_64.whl
+pip install https://github.com/mbathe/anytok/releases/download/v0.7.0/anytok-0.7.0-cp38-abi3-manylinux_2_34_x86_64.whl
 ```
 
 ```python
@@ -190,7 +200,7 @@ audit = anytok.audit(".")
 
 ```bash
 # Install directly from GitHub Releases (includes native N-API addon + TypeScript .d.ts)
-npm install https://github.com/mbathe/anytok/releases/download/v0.6.0/anytok-0.6.0.tgz
+npm install https://github.com/mbathe/anytok/releases/download/v0.7.0/anytok-0.7.0.tgz
 ```
 
 ```ts
@@ -205,9 +215,13 @@ const trimmed = fit(payload, { model: "openai/gpt-4o", maxInputTokens: 4000 });
 
 ### 4. Go 1.27.4 SDK (`sdks/go` — Static Zero-Alloc CGO & `CGO_ENABLED=0` Unix-Socket / HTTP Client)
 
-#### Option A: In-Process Static CGO (`go 1.27.4`, `8.67 µs` / 4 KB, `0.442 ms` / 1 MB = `2.37 GB/s`, `0 B/op`, `0 allocs/op`)
+#### Option A: Turnkey In-Process Static CGO (`go 1.27.4`, `0.410 ms` / 1 MB = `2.55 GB/s`, `0 B/op`, `0 allocs/op`, `catch_unwind` Panic-Safe)
 
-Links `libanytok.a` statically using Go 1.27 `#cgo noescape` & `#cgo nocallback` intrinsics so `go build` produces **one single standalone Go binary** with zero external `libanytok.so` dependency (see `sdks/go/cmd/anytok-go-server`):
+Installable directly via `go get` with zero external build steps (`libanytok.a` is embedded inside `sdks/go/prebuilt/`, stripped of `.llvmbc`, and every C-ABI entrypoint is wrapped in `std::panic::catch_unwind`):
+
+```bash
+go get github.com/mbathe/anytok/sdks/go@v0.7.0
+```
 
 ```go
 package main

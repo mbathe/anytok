@@ -111,6 +111,9 @@ char* anytok_list_models_json(size_t* out_len);
 /* Frees a string returned by `anytok_*_json`. Safe to call with NULL. */
 void anytok_free_string(char* ptr);
 
+/* Test entrypoint: triggers a simulated Rust panic inside `catch_unwind` and returns -2 when caught safely. */
+int32_t anytok_test_simulate_panic(void);
+
 #ifdef __cplusplus
 }
 #endif

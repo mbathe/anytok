@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anytok-core",
  "rayon",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "memchr",
  "miniz_oxide",
@@ -38,11 +38,13 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "unicode-general-category",
+ "unicode-normalization",
 ]
 
 [[package]]
 name = "anytok-ffi"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anytok-core",
  "rayon",
@@ -52,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-node"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anytok-core",
  "napi",
@@ -65,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-py"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anytok-core",
  "pyo3",
@@ -524,6 +526,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
 name = "toml"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -565,10 +573,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
 
 [[package]]
+name = "unicode-general-category"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f"
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-segmentation"
