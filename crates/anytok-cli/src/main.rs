@@ -9,9 +9,10 @@ use std::process::Command;
 use std::time::Instant;
 
 use anytok_core::{
-    CompatibilityStatus, CostOptions, FitOptions, NormalizedPayload, TokenizerFamily,
-    WarningSeverity, compare, count, count_text_tokens, fit_json_payload, global_bpe_table,
-    global_registry, inspect_image_base64_or_data_uri, simd::scan_text_stats, version, xray,
+    CompatibilityStatus, CostOptions, FitOptions, FlatRankTable, NormalizedPayload,
+    TokenizerFamily, WarningSeverity, bpe::anytok_cache_dir, compare, count, count_text_tokens,
+    fit_json_payload, global_bpe_table, global_registry, inspect_image_base64_or_data_uri,
+    simd::scan_text_stats, version, xray,
 };
 use serde_json::{Value, json};
 
@@ -47,6 +48,7 @@ fn main() {
         "fit" => cmd_fit(rest),
         "audit" => cmd_audit(rest),
         "calibrate" => cmd_calibrate(rest),
+        "sync" => cmd_sync(rest),
         "bench" => cmd_bench(rest),
         "models" => cmd_models(rest),
         _ => Err(format!("Unknown command '{sub}'. Run `anytok --help` for usage.")),
@@ -70,6 +72,7 @@ fn print_help() {
            {GREEN}fit{RESET}        AST-safe budget trimmer (never orphans tool_call / tool_result pairs)\n  \
            {GREEN}audit{RESET}      Scan a repo's CLAUDE.md, AGENTS.md, skills & MCP configs for idle bloat\n  \
            {GREEN}calibrate{RESET}  Truth Harness: verify accuracy against live OpenRouter usage stats\n  \
+           {GREEN}sync{RESET}       Download & precompile official OpenAI o200k + DeepSeek-V3 BPE tables\n  \
            {GREEN}bench{RESET}      Run hardware SIMD, Zero-Copy Header & BPE throughput benchmarks\n  \
            {GREEN}models{RESET}     List all registered models, tokenizers, and pricing specs\n\n\
          {BOLD}EXAMPLES:{RESET}\n  \
@@ -93,6 +96,7 @@ struct CliFlags {
     json_out: bool,
     batch: bool,
     dry_run: bool,
+    raw_text: bool,
 }
 
 fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
@@ -107,6 +111,7 @@ fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
         json_out: false,
         batch: false,
         dry_run: false,
+        raw_text: false,
     };
 
     let mut i = 0usize;
@@ -153,6 +158,7 @@ fn parse_flags(args: &[String]) -> Result<CliFlags, String> {
             "--json" => flags.json_out = true,
             "--batch" => flags.batch = true,
             "--dry-run" => flags.dry_run = true,
+            "--raw" => flags.raw_text = true,
             s if s.starts_with('-') && s != "-" => {
                 return Err(format!("Unknown flag '{s}'"));
             }
@@ -211,7 +217,38 @@ fn cmd_count(args: &[String]) -> Result<(), String> {
 
     // Warm global tables once so timed latency reflects pure engine execution
     let _ = global_bpe_table();
+    let _ = anytok_core::bpe::global_deepseek_table();
     let _ = global_registry();
+
+    if flags.raw_text {
+        let target = flags.model.as_deref().unwrap_or("openai/gpt-4o");
+        let spec = global_registry()
+            .resolve(target)
+            .ok_or_else(|| format!("Unknown model '{target}'"))?;
+        let t0 = Instant::now();
+        let raw_tok = count_text_tokens(&raw, spec.tokenizer);
+        let elapsed = t0.elapsed();
+        if flags.json_out {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "model_id": spec.id,
+                    "raw_tokens": raw_tok,
+                    "elapsed_us": elapsed.as_secs_f64() * 1_000_000.0
+                }))
+                .unwrap()
+            );
+        } else {
+            println!(
+                "{BOLD}{CYAN}Model:{RESET} {}  {DIM}(raw tokenizer · {:.1} µs){RESET}\n\
+                 {BOLD}Raw Tokens:{RESET}    {GREEN}{BOLD}{}{RESET}",
+                spec.id,
+                elapsed.as_secs_f64() * 1_000_000.0,
+                format_num(raw_tok)
+            );
+        }
+        return Ok(());
+    }
 
     let t0 = Instant::now();
     let payload = parse_normalized(&raw);
@@ -1006,6 +1043,73 @@ fn cmd_models(args: &[String]) -> Result<(), String> {
         );
     }
     println!();
+    Ok(())
+}
+
+// ============================================================================
+// 9. `anytok sync` (Download & Compile Official OpenAI + DeepSeek Vocabularies)
+// ============================================================================
+
+fn cmd_sync(_args: &[String]) -> Result<(), String> {
+    let dir = anytok_cache_dir().ok_or("Cannot determine $HOME/.cache/anytok directory")?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating {}: {e}", dir.display()))?;
+
+    println!(
+        "\n{BOLD}{CYAN}ANYTOK VOCABULARY SYNC{RESET} — Cache: {}",
+        dir.display()
+    );
+
+    // 1. OpenAI o200k_base
+    let o200k_txt = dir.join("o200k_base.tiktoken");
+    let o200k_bin = dir.join("o200k_base.anytokbpe");
+    if !o200k_txt.exists() {
+        println!("  Downloading OpenAI official o200k_base.tiktoken...");
+        run_curl_download(
+            "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+            &o200k_txt,
+        )?;
+    }
+    let t0 = Instant::now();
+    let o200k_table = FlatRankTable::from_tiktoken_file(&o200k_txt, 1)?;
+    o200k_table.save_binary_cache(&o200k_bin)?;
+    println!(
+        "  {GREEN}[ok]{RESET} Compiled o200k_base ({} tokens) -> {} in {:.1} ms",
+        format_num(o200k_table.entry_count()),
+        o200k_bin.display(),
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+
+    // 2. DeepSeek-V3 official HuggingFace tokenizer.json
+    let ds_json = dir.join("deepseek_v3_tokenizer.json");
+    let ds_bin = dir.join("deepseek_v3.anytokbpe");
+    if !ds_json.exists() {
+        println!("  Downloading DeepSeek-V3 official tokenizer.json from Hugging Face...");
+        run_curl_download(
+            "https://huggingface.co/deepseek-ai/DeepSeek-V3/resolve/main/tokenizer.json",
+            &ds_json,
+        )?;
+    }
+    let t1 = Instant::now();
+    let ds_table = FlatRankTable::from_hf_tokenizer_json_file(&ds_json, 5)?;
+    ds_table.save_binary_cache(&ds_bin)?;
+    println!(
+        "  {GREEN}[ok]{RESET} Compiled DeepSeek-V3 ({} BPE entries) -> {} in {:.1} ms\n",
+        format_num(ds_table.entry_count()),
+        ds_bin.display(),
+        t1.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
+}
+
+fn run_curl_download(url: &str, dest: &Path) -> Result<(), String> {
+    let status = Command::new("curl")
+        .args(["-sSL", "--fail", "--max-time", "45", url, "-o"])
+        .arg(dest)
+        .status()
+        .map_err(|e| format!("Failed invoking curl: {e}"))?;
+    if !status.success() {
+        return Err(format!("Failed downloading {url}"));
+    }
     Ok(())
 }
 

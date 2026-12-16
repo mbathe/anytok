@@ -1,21 +1,22 @@
 //! Ultra-fast Zero-Allocation BPE & Calibrated Subword Token Counter.
 //!
-//! Performance techniques implemented:
-//! 1. Contiguous Byte-Slab Open-Addressed `FlatRankTable` (FxHash 64-bit, zero per-token heap Vecs).
-//! 2. Cache-line aligned (`#[repr(C, align(64))]`) Thread-Local L1 Direct-Mapped Count Cache (4096 slots).
-//! 3. Zero-Allocation Stack Intrusive Doubly-Linked BPE Merge Arena (`0 mallocs` during counting).
-//! 4. Adaptive `rayon` Data-Parallelism with zero lock contention for texts >= 32 KB.
+//! Supports:
+//! 1. Native OpenAI `.tiktoken` vocabularies (`o200k_base`, `cl100k_base`).
+//! 2. Native Hugging Face `tokenizer.json` Byte-Level BPE vocabularies (`DeepSeek-V3`, `Qwen`, `Llama`).
+//! 3. Instant `.anytokbpe` binary flat-table serialization (~1 ms cold startup for 200k tokens).
+//! 4. Built-in 100% air-gapped embedded subword BPE fallback when no external vocab is cached.
 
 use std::cell::UnsafeCell;
 use std::fs;
 use std::hash::Hasher;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
-use rustc_hash::FxHasher;
+use rustc_hash::{FxHashMap, FxHasher};
+use serde_json::Value;
 
-use crate::simd::{pretokenize_fast, scan_text_stats};
+use crate::simd::{PretokMode, pretokenize_with_mode, scan_text_stats};
 
 /// Supported LLM tokenizer families across proprietary and open-weight models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -45,9 +46,16 @@ impl TokenizerFamily {
             Self::MistralTekken => 7,
         }
     }
+
+    #[inline(always)]
+    pub const fn pretok_mode(self) -> PretokMode {
+        match self {
+            Self::DeepSeekBpe => PretokMode::DeepSeekV3,
+            _ => PretokMode::OpenAiO200k,
+        }
+    }
 }
 
-/// Slot in the open-addressed contiguous byte-slab rank hash table (16 bytes, 4 slots per cache line).
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct RankSlot {
@@ -57,21 +65,26 @@ struct RankSlot {
 }
 
 const EMPTY_RANK: u32 = u32::MAX;
+const BINARY_CACHE_MAGIC: &[u8; 8] = b"ATBPE002";
 
 /// Open-addressed flat hash table storing all BPE vocabulary byte sequences in a single contiguous slab.
 pub struct FlatRankTable {
     slab: Vec<u8>,
-    /// Parallel length table indexed by slot index to keep `RankSlot` compact (16 bytes).
     lengths: Vec<u16>,
     slots: Vec<RankSlot>,
     mask: usize,
     entry_count: usize,
-    is_exact_tiktoken: bool,
+    is_exact_vocab: bool,
+    table_id: u8,
 }
 
 impl FlatRankTable {
-    pub fn with_capacity(expected_entries: usize, slab_bytes: usize, is_exact: bool) -> Self {
-        // Load factor <= 0.50 for ~1.1 average probe length
+    pub fn with_capacity(
+        expected_entries: usize,
+        slab_bytes: usize,
+        is_exact_vocab: bool,
+        table_id: u8,
+    ) -> Self {
         let cap = (expected_entries.saturating_mul(2).max(1024)).next_power_of_two();
         Self {
             slab: Vec::with_capacity(slab_bytes),
@@ -86,7 +99,8 @@ impl FlatRankTable {
             ],
             mask: cap - 1,
             entry_count: 0,
-            is_exact_tiktoken: is_exact,
+            is_exact_vocab,
+            table_id,
         }
     }
 
@@ -117,7 +131,6 @@ impl FlatRankTable {
             if slot.hash == hash && self.lengths[idx] as usize == token.len() {
                 let start = slot.offset as usize;
                 if &self.slab[start..start + token.len()] == token {
-                    // Keep lowest rank
                     if rank < slot.rank {
                         self.slots[idx].rank = rank;
                     }
@@ -130,27 +143,8 @@ impl FlatRankTable {
 
     #[inline(always)]
     pub fn get_rank(&self, token: &[u8]) -> Option<u32> {
-        let len = token.len();
         let hash = Self::hash_bytes(token);
-        let mut idx = (hash as usize) & self.mask;
-        loop {
-            // SAFETY: `idx` is always masked by `self.mask == self.slots.len() - 1`.
-            let slot = unsafe { *self.slots.get_unchecked(idx) };
-            if slot.rank == EMPTY_RANK {
-                return None;
-            }
-            if slot.hash == hash {
-                let slen = unsafe { *self.lengths.get_unchecked(idx) } as usize;
-                if slen == len {
-                    let start = slot.offset as usize;
-                    let slice = unsafe { self.slab.get_unchecked(start..start + len) };
-                    if slice == token {
-                        return Some(slot.rank);
-                    }
-                }
-            }
-            idx = (idx + 1) & self.mask;
-        }
+        self.get_rank_with_hash(token, hash)
     }
 
     #[inline(always)]
@@ -180,14 +174,18 @@ impl FlatRankTable {
         self.entry_count
     }
 
-    pub fn is_exact_tiktoken(&self) -> bool {
-        self.is_exact_tiktoken
+    pub fn is_exact_vocab(&self) -> bool {
+        self.is_exact_vocab
     }
 
-    /// Parses an official OpenAI `.tiktoken` file (`<base64_token> <rank>\n`) directly into a `FlatRankTable`.
-    pub fn from_tiktoken_str(content: &str) -> Result<Self, String> {
+    pub fn is_exact_tiktoken(&self) -> bool {
+        self.is_exact_vocab
+    }
+
+    /// Parses an official OpenAI `.tiktoken` file (`<base64_token> <rank>\n`).
+    pub fn from_tiktoken_str(content: &str, table_id: u8) -> Result<Self, String> {
         let line_est = content.lines().count().max(1024);
-        let mut table = Self::with_capacity(line_est, line_est * 7, true);
+        let mut table = Self::with_capacity(line_est, line_est * 7, true, table_id);
         let mut decode_buf = [0u8; 512];
 
         for line in content.lines() {
@@ -208,14 +206,198 @@ impl FlatRankTable {
         Ok(table)
     }
 
-    pub fn from_tiktoken_file(path: &Path) -> Result<Self, String> {
+    pub fn from_tiktoken_file(path: &Path, table_id: u8) -> Result<Self, String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("Failed to read tiktoken file {}: {e}", path.display()))?;
-        Self::from_tiktoken_str(&content)
+        Self::from_tiktoken_str(&content, table_id)
+    }
+
+    /// Parses an official Hugging Face `tokenizer.json` Byte-Level BPE file
+    /// (e.g. `deepseek-ai/DeepSeek-V3`, `Qwen/Qwen2.5`, `meta-llama/Llama-3.3`).
+    pub fn from_hf_tokenizer_json_str(raw_json: &str, table_id: u8) -> Result<Self, String> {
+        let root: Value = serde_json::from_str(raw_json)
+            .map_err(|e| format!("Invalid HuggingFace tokenizer.json: {e}"))?;
+
+        let u2b = build_gpt2_unicode_to_byte_map();
+        let merges = root
+            .pointer("/model/merges")
+            .and_then(Value::as_array)
+            .ok_or("Missing /model/merges array in HuggingFace tokenizer.json")?;
+        let vocab = root
+            .pointer("/model/vocab")
+            .and_then(Value::as_object)
+            .ok_or("Missing /model/vocab object in HuggingFace tokenizer.json")?;
+
+        let est = vocab.len().max(merges.len() + 512);
+        let mut table = Self::with_capacity(est, est * 8, true, table_id);
+
+        // 1. Insert all 256 base single-byte primitives first (ranks 0..256)
+        for b in 0u8..=255 {
+            table.insert(&[b], b as u32);
+        }
+
+        // 2. Insert BPE merges in exact priority order (`rank = 256 + merge_index`)
+        let mut merged_buf = Vec::with_capacity(64);
+        for (idx, m) in merges.iter().enumerate() {
+            merged_buf.clear();
+            match m {
+                Value::String(s) => {
+                    if let Some((lhs, rhs)) = s.split_once(' ') {
+                        if decode_gpt2_piece(lhs, &u2b, &mut merged_buf)
+                            && decode_gpt2_piece(rhs, &u2b, &mut merged_buf)
+                        {
+                            table.insert(&merged_buf, 256 + idx as u32);
+                        }
+                    }
+                }
+                Value::Array(pair) if pair.len() == 2 => {
+                    if let (Some(lhs), Some(rhs)) = (pair[0].as_str(), pair[1].as_str())
+                        && decode_gpt2_piece(lhs, &u2b, &mut merged_buf)
+                        && decode_gpt2_piece(rhs, &u2b, &mut merged_buf)
+                    {
+                        table.insert(&merged_buf, 256 + idx as u32);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 3. Insert any remaining vocabulary entries not already inserted by merges
+        let fallback_base = 256 + merges.len() as u32;
+        for (tok_str, id_val) in vocab {
+            merged_buf.clear();
+            if decode_gpt2_piece(tok_str, &u2b, &mut merged_buf) && !merged_buf.is_empty() {
+                if table.get_rank(&merged_buf).is_none() {
+                    let id = id_val.as_u64().unwrap_or(0) as u32;
+                    table.insert(&merged_buf, fallback_base.saturating_add(id));
+                }
+            }
+        }
+
+        Ok(table)
+    }
+
+    pub fn from_hf_tokenizer_json_file(path: &Path, table_id: u8) -> Result<Self, String> {
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+        Self::from_hf_tokenizer_json_str(&raw, table_id)
+    }
+
+    /// Serializes `FlatRankTable` to a compact binary dump for ~1 ms cold CLI loading.
+    pub fn save_binary_cache(&self, path: &Path) -> Result<(), String> {
+        let cap = self.slots.len();
+        let mut out = Vec::with_capacity(32 + cap * 18 + self.slab.len());
+        out.extend_from_slice(BINARY_CACHE_MAGIC);
+        out.push(self.table_id);
+        out.push(u8::from(self.is_exact_vocab));
+        out.extend_from_slice(&(cap as u64).to_le_bytes());
+        out.extend_from_slice(&(self.entry_count as u64).to_le_bytes());
+        out.extend_from_slice(&(self.slab.len() as u64).to_le_bytes());
+
+        for slot in &self.slots {
+            out.extend_from_slice(&slot.hash.to_le_bytes());
+            out.extend_from_slice(&slot.offset.to_le_bytes());
+            out.extend_from_slice(&slot.rank.to_le_bytes());
+        }
+        for &len in &self.lengths {
+            out.extend_from_slice(&len.to_le_bytes());
+        }
+        out.extend_from_slice(&self.slab);
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(path, out).map_err(|e| format!("Failed writing cache {}: {e}", path.display()))
+    }
+
+    pub fn load_binary_cache(path: &Path) -> Option<Self> {
+        let bytes = fs::read(path).ok()?;
+        if bytes.len() < 34 || &bytes[0..8] != BINARY_CACHE_MAGIC {
+            return None;
+        }
+        let table_id = bytes[8];
+        let is_exact_vocab = bytes[9] != 0;
+        let cap = u64::from_le_bytes(bytes[10..18].try_into().ok()?) as usize;
+        if !cap.is_power_of_two() || cap < 16 {
+            return None;
+        }
+        let entry_count = u64::from_le_bytes(bytes[18..26].try_into().ok()?) as usize;
+        let slab_len = u64::from_le_bytes(bytes[26..34].try_into().ok()?) as usize;
+
+        let slots_bytes = cap.checked_mul(16)?;
+        let lengths_bytes = cap.checked_mul(2)?;
+        let expected_total = 34usize
+            .checked_add(slots_bytes)?
+            .checked_add(lengths_bytes)?
+            .checked_add(slab_len)?;
+        if bytes.len() != expected_total {
+            return None;
+        }
+
+        let mut slots = Vec::with_capacity(cap);
+        let mut p = 34usize;
+        for _ in 0..cap {
+            let hash = u64::from_le_bytes(bytes[p..p + 8].try_into().ok()?);
+            let offset = u32::from_le_bytes(bytes[p + 8..p + 12].try_into().ok()?);
+            let rank = u32::from_le_bytes(bytes[p + 12..p + 16].try_into().ok()?);
+            slots.push(RankSlot { hash, offset, rank });
+            p += 16;
+        }
+
+        let mut lengths = Vec::with_capacity(cap);
+        for _ in 0..cap {
+            let l = u16::from_le_bytes(bytes[p..p + 2].try_into().ok()?);
+            lengths.push(l);
+            p += 2;
+        }
+
+        let slab = bytes[p..p + slab_len].to_vec();
+
+        Some(Self {
+            slab,
+            lengths,
+            slots,
+            mask: cap - 1,
+            entry_count,
+            is_exact_vocab,
+            table_id,
+        })
     }
 }
 
-/// Fast zero-allocation stack Base64 decoder for `.tiktoken` lines and image header prefixes.
+/// Builds the inverse of GPT-2 / HuggingFace `bytes_to_unicode()` mapping (`char -> u8`).
+fn build_gpt2_unicode_to_byte_map() -> FxHashMap<char, u8> {
+    let mut map = FxHashMap::with_capacity_and_hasher(256, Default::default());
+    let mut n = 0u32;
+    for b in 0u16..=255 {
+        let byte = b as u8;
+        let is_direct = (b'!'..=b'~').contains(&byte)
+            || (0xA1..=0xAC).contains(&byte)
+            || (0xAE..=0xFF).contains(&byte);
+        let ch = if is_direct {
+            char::from_u32(b as u32).unwrap()
+        } else {
+            let c = char::from_u32(256 + n).unwrap();
+            n += 1;
+            c
+        };
+        map.insert(ch, byte);
+    }
+    map
+}
+
+#[inline]
+fn decode_gpt2_piece(s: &str, u2b: &FxHashMap<char, u8>, out: &mut Vec<u8>) -> bool {
+    for ch in s.chars() {
+        let Some(&b) = u2b.get(&ch) else {
+            return false;
+        };
+        out.push(b);
+    }
+    true
+}
+
+/// Fast zero-allocation stack Base64 decoder.
 #[inline]
 pub(crate) fn base64_decode_into(input: &[u8], out: &mut [u8]) -> Option<usize> {
     const LUT: [u8; 256] = {
@@ -233,7 +415,7 @@ pub(crate) fn base64_decode_into(input: &[u8], out: &mut [u8]) -> Option<usize> 
         }
         t[b'+' as usize] = 62;
         t[b'/' as usize] = 63;
-        t[b'-' as usize] = 62; // URL-safe support
+        t[b'-' as usize] = 62;
         t[b'_' as usize] = 63;
         t
     };
@@ -277,7 +459,7 @@ const L1_CACHE_MASK: usize = L1_CACHE_SLOTS - 1;
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct L1CacheEntry {
-    hash: u64,
+    salted_hash: u64,
     byte_len: u32,
     token_count: u32,
 }
@@ -291,7 +473,7 @@ impl Default for L1TokenCache {
     fn default() -> Self {
         Self {
             entries: [L1CacheEntry {
-                hash: 0,
+                salted_hash: 0,
                 byte_len: 0,
                 token_count: 0,
             }; L1_CACHE_SLOTS],
@@ -316,10 +498,9 @@ struct MergeNode {
     end: u16,
     prev: u16,
     next: u16,
-    pair_rank: u32, // Rank of merging (this node + next node)
+    pair_rank: u32,
 }
 
-/// Counts exact BPE tokens for `piece` without allocating a single byte on the heap!
 #[inline]
 fn count_piece_bpe_zero_alloc(table: &FlatRankTable, piece: &[u8]) -> usize {
     let len = piece.len();
@@ -327,10 +508,8 @@ fn count_piece_bpe_zero_alloc(table: &FlatRankTable, piece: &[u8]) -> usize {
         return len;
     }
 
-    // Fast path for single CJK ideograph (3 bytes >= 0xE4) or 4-byte Emoji (optional leading space):
-    // In o200k_base, common CJK chars are 1 token and 4-byte emojis average ~1.5 tokens (1 or 2).
-    let raw_no_space = piece.strip_prefix(b" ").unwrap_or(piece);
-    if !table.is_exact_tiktoken() {
+    if !table.is_exact_vocab() {
+        let raw_no_space = piece.strip_prefix(b" ").unwrap_or(piece);
         if raw_no_space.len() == 3 && raw_no_space[0] >= 0xE4 {
             return 1;
         }
@@ -339,19 +518,21 @@ fn count_piece_bpe_zero_alloc(table: &FlatRankTable, piece: &[u8]) -> usize {
         }
     }
 
-    let hash = FlatRankTable::hash_bytes(piece);
+    let raw_hash = FlatRankTable::hash_bytes(piece);
 
-    // 1. Fast path: single-token exact hit (~80% of all chunks in code, JSON & prose!)
-    if table.get_rank_with_hash(piece, hash).is_some() {
+    // 1. Single-token exact match (~80% of chunks!)
+    if table.get_rank_with_hash(piece, raw_hash).is_some() {
         return 1;
     }
 
-    // 2. L1 Direct-Mapped Thread-Local Cache lookup (~1.5 ns)
-    let cache_idx = (hash as usize) & L1_CACHE_MASK;
+    // 2. Salt hash with `table_id` so multi-model `compare()` never collides OpenAI & DeepSeek L1 entries!
+    let salted_hash = raw_hash ^ ((table.table_id as u64).wrapping_mul(0x9E3779B97F4A7C15));
+    let cache_idx = (salted_hash as usize) & L1_CACHE_MASK;
+
     let cached = TLS_L1_CACHE.with(|cell| {
         let cache = unsafe { &*cell.get() };
         let entry = unsafe { *cache.entries.get_unchecked(cache_idx) };
-        if entry.hash == hash && entry.byte_len == len as u32 {
+        if entry.salted_hash == salted_hash && entry.byte_len == len as u32 {
             Some(entry.token_count as usize)
         } else {
             None
@@ -361,32 +542,34 @@ fn count_piece_bpe_zero_alloc(table: &FlatRankTable, piece: &[u8]) -> usize {
         return count;
     }
 
-    // 3. Long path (> 192 bytes continuous non-space run, e.g. minified blob): chunk into 128-byte windows
     if len > MAX_STACK_BPE_LEN {
         let mut total = 0usize;
         let mut offset = 0usize;
         while offset < len {
-            let end = (offset + 128).min(len);
+            let mut end = (offset + 144).min(len);
+            // Avoid splitting inside a multi-byte UTF-8 sequence!
+            while end < len && (piece[end] & 0xC0) == 0x80 {
+                end += 1;
+            }
             total += run_stack_bpe_merge(table, &piece[offset..end]);
             offset = end;
         }
-        store_l1_cache(cache_idx, hash, len as u32, total as u32);
+        store_l1_cache(cache_idx, salted_hash, len as u32, total as u32);
         return total;
     }
 
-    // 4. Exact stack-allocated intrusive linked-list BPE merge (`0 mallocs`)
     let count = run_stack_bpe_merge(table, piece);
-    store_l1_cache(cache_idx, hash, len as u32, count as u32);
+    store_l1_cache(cache_idx, salted_hash, len as u32, count as u32);
     count
 }
 
 #[inline(always)]
-fn store_l1_cache(cache_idx: usize, hash: u64, byte_len: u32, token_count: u32) {
+fn store_l1_cache(cache_idx: usize, salted_hash: u64, byte_len: u32, token_count: u32) {
     TLS_L1_CACHE.with(|cell| {
         let cache = unsafe { &mut *cell.get() };
         unsafe {
             *cache.entries.get_unchecked_mut(cache_idx) = L1CacheEntry {
-                hash,
+                salted_hash,
                 byte_len,
                 token_count,
             };
@@ -397,7 +580,9 @@ fn store_l1_cache(cache_idx: usize, hash: u64, byte_len: u32, token_count: u32) 
 #[inline]
 fn run_stack_bpe_merge(table: &FlatRankTable, piece: &[u8]) -> usize {
     let n = piece.len();
-    debug_assert!(n <= MAX_STACK_BPE_LEN && n >= 2);
+    if n <= 1 {
+        return n;
+    }
 
     let mut nodes = [MergeNode {
         start: 0,
@@ -425,7 +610,6 @@ fn run_stack_bpe_merge(table: &FlatRankTable, piece: &[u8]) -> usize {
     let mut active_count = n;
 
     while active_count > 1 {
-        // Find active node with minimum `pair_rank`
         let mut best_idx = NO_LINK;
         let mut best_rank = EMPTY_RANK;
         let mut cur = 0u16;
@@ -443,7 +627,6 @@ fn run_stack_bpe_merge(table: &FlatRankTable, piece: &[u8]) -> usize {
             break;
         }
 
-        // Merge `best_idx` with `right_idx = nodes[best_idx].next`
         let b = best_idx as usize;
         let right_idx = nodes[b].next;
         let r = right_idx as usize;
@@ -462,7 +645,6 @@ fn run_stack_bpe_merge(table: &FlatRankTable, piece: &[u8]) -> usize {
             nodes[b].pair_rank = EMPTY_RANK;
         }
 
-        // Recompute rank of `(prev, best_idx)`
         let prev_idx = nodes[b].prev;
         if prev_idx != NO_LINK {
             let p = prev_idx as usize;
@@ -478,51 +660,92 @@ fn run_stack_bpe_merge(table: &FlatRankTable, piece: &[u8]) -> usize {
 }
 
 // ============================================================================
-// Built-in Embedded High-Precision BPE Vocabulary (100% Air-Gapped Ready)
+// Global Vocabulary Tables (`o200k_base`, `cl100k_base`, `deepseek_v3`, + Embedded)
 // ============================================================================
 
-static GLOBAL_BPE_TABLE: OnceLock<FlatRankTable> = OnceLock::new();
+static GLOBAL_O200K_TABLE: OnceLock<FlatRankTable> = OnceLock::new();
+static GLOBAL_CL100K_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
+static GLOBAL_DEEPSEEK_TABLE: OnceLock<Option<FlatRankTable>> = OnceLock::new();
 
-/// Returns the global `FlatRankTable`: loads `~/.cache/anytok/o200k_base.tiktoken` if cached,
-/// otherwise initializes the ultra-fast embedded subword BPE vocabulary in < 0.3 ms.
+pub fn anytok_cache_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache").join("anytok"))
+}
+
+pub fn default_tiktoken_cache_path() -> Option<PathBuf> {
+    anytok_cache_dir().map(|d| d.join("o200k_base.tiktoken"))
+}
+
 pub fn global_bpe_table() -> &'static FlatRankTable {
-    GLOBAL_BPE_TABLE.get_or_init(|| {
-        if let Some(cache_path) = default_tiktoken_cache_path()
-            && cache_path.exists()
-            && let Ok(t) = FlatRankTable::from_tiktoken_file(&cache_path)
-            && t.entry_count() > 10_000
-        {
-            return t;
+    GLOBAL_O200K_TABLE.get_or_init(|| {
+        if let Some(dir) = anytok_cache_dir() {
+            let bin = dir.join("o200k_base.anytokbpe");
+            if let Some(t) = FlatRankTable::load_binary_cache(&bin) {
+                return t;
+            }
+            let txt = dir.join("o200k_base.tiktoken");
+            if txt.exists()
+                && let Ok(t) = FlatRankTable::from_tiktoken_file(&txt, 1)
+                && t.entry_count() > 10_000
+            {
+                let _ = t.save_binary_cache(&bin);
+                return t;
+            }
         }
         build_embedded_bpe_table()
     })
 }
 
-pub fn default_tiktoken_cache_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").map(|h| {
-        std::path::PathBuf::from(h)
-            .join(".cache")
-            .join("anytok")
-            .join("o200k_base.tiktoken")
-    })
+pub fn global_cl100k_table() -> Option<&'static FlatRankTable> {
+    GLOBAL_CL100K_TABLE
+        .get_or_init(|| {
+            let dir = anytok_cache_dir()?;
+            let bin = dir.join("cl100k_base.anytokbpe");
+            if let Some(t) = FlatRankTable::load_binary_cache(&bin) {
+                return Some(t);
+            }
+            let txt = dir.join("cl100k_base.tiktoken");
+            if txt.exists()
+                && let Ok(t) = FlatRankTable::from_tiktoken_file(&txt, 2)
+                && t.entry_count() > 10_000
+            {
+                let _ = t.save_binary_cache(&bin);
+                return Some(t);
+            }
+            None
+        })
+        .as_ref()
 }
 
-/// Builds an embedded, deterministic BPE rank table covering:
-/// - All 256 byte primitives
-/// - Indentation & whitespace runs (up to 16 spaces, tabs, newlines)
-/// - High-frequency digrams, trigrams, English/French stems, prefixes, suffixes
-/// - Programming, Markdown, JSON Schema, and MCP tool-calling vocabulary
+pub fn global_deepseek_table() -> Option<&'static FlatRankTable> {
+    GLOBAL_DEEPSEEK_TABLE
+        .get_or_init(|| {
+            let dir = anytok_cache_dir()?;
+            let bin = dir.join("deepseek_v3.anytokbpe");
+            if let Some(t) = FlatRankTable::load_binary_cache(&bin) {
+                return Some(t);
+            }
+            let hf_json = dir.join("deepseek_v3_tokenizer.json");
+            if hf_json.exists()
+                && let Ok(t) = FlatRankTable::from_hf_tokenizer_json_file(&hf_json, 5)
+                && t.entry_count() > 10_000
+            {
+                let _ = t.save_binary_cache(&bin);
+                return Some(t);
+            }
+            None
+        })
+        .as_ref()
+}
+
 fn build_embedded_bpe_table() -> FlatRankTable {
-    let mut table = FlatRankTable::with_capacity(4096, 32_768, false);
+    let mut table = FlatRankTable::with_capacity(4096, 32_768, false, 0);
     let mut rank = 0u32;
 
-    // 1. Base 256 single bytes
     for b in 0u8..=255 {
         table.insert(&[b], rank);
         rank += 1;
     }
 
-    // 2. Indentation & repeated punctuation tokens (standard in o200k_base / cl100k_base)
     for n in 2..=16 {
         let spaces = vec![b' '; n];
         table.insert(&spaces, rank);
@@ -531,7 +754,7 @@ fn build_embedded_bpe_table() -> FlatRankTable {
     for rep in [
         "\t\t", "\t\t\t", "\t\t\t\t", "\n\n", "\r\n", "---", "----", "-----", "===", "====",
         "```", "**", "//", "/*", "*/", "->", "=>", "::", "!=", "==", "<=", ">=", "&&", "||",
-        "...", "\":", "\",", "{\n", "}\n", "[\n", "]\n",
+        "...", "\":", "\",", "{\n", "}\n", "[\n", "]\n", ";\n", ")\n",
         " ->", " =>", " /*", " */", " //", " {", " }", " [", " ]", " (", " )", " &", " *",
         " +", " -", " =", " ==", " !=", " &&", " ||", " :", " ;", " ,", " .",
     ] {
@@ -539,15 +762,12 @@ fn build_embedded_bpe_table() -> FlatRankTable {
         rank += 1;
     }
 
-    // Space-prefixed single ASCII letters (`" a"`..`" z"`, `" A"`..`" Z"`) — all 52 are single BPE tokens!
     for ch in (b'a'..=b'z').chain(b'A'..=b'Z') {
         table.insert(&[b' ', ch], rank);
         rank += 1;
     }
 
-    // 3. Common 2-letter & 3-letter BPE merge building blocks (enables realistic subword merges on unseen words!)
     const SUBWORDS: &[&str] = &[
-        // Digrams
         "th", "he", "in", "er", "an", "re", "on", "at", "en", "nd", "ti", "es", "or", "te", "of",
         "ed", "is", "it", "al", "ar", "st", "to", "nt", "ng", "se", "ha", "as", "ou", "io", "le",
         "ve", "co", "me", "de", "hi", "ri", "ro", "ic", "ne", "ea", "ra", "ce", "li", "ch", "ll",
@@ -556,23 +776,21 @@ fn build_embedded_bpe_table() -> FlatRankTable {
         "un", "lo", "wa", "ge", "ie", "wh", "ee", "wi", "em", "ad", "ol", "rt", "po", "we", "na",
         "ul", "ni", "ts", "mo", "ow", "pa", "im", "mi", "ai", "sh", "ir", "su", "id", "os", "iv",
         "ia", "am", "fi", "ci", "vi", "pl", "ig", "tu", "ev", "ld", "ry", "mp", "fe", "bl", "ab",
-        "gh", "oo", "av", "yw", "qu", "ex", "sp", "sc", "cl", "cr", "dr", "fl", "fr", "gl", "gr",
-        "ph", "kn", "wr", "au", "eu", "oi", "ui", "é", "è", "ê", "à", "ç", "ô",
-        // Trigrams & common BPE suffixes/prefixes
+        "gh", "oo", "av", "qu", "ex", "sp", "sc", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "ph",
+        "kn", "wr", "au", "eu", "oi", "ui", "é", "è", "ê", "à", "ç", "ô",
         "the", "and", "ing", "ion", "tio", "ent", "ati", "for", "her", "ter", "hat", "tha", "ere",
         "ate", "his", "con", "res", "ver", "all", "ons", "nce", "men", "ith", "ted", "ers", "pro",
         "thi", "wit", "are", "ess", "not", "ive", "was", "ect", "rea", "com", "eve", "per", "int",
         "est", "sta", "cti", "ica", "ist", "ear", "ain", "one", "our", "iti", "rat", "tion",
         "ment", "ness", "able", "ible", "ance", "ence", "ally", "ical", "ious", "eous", "less",
         "ship", "ward", "wise", "auto", "inter", "trans", "over", "under", "super", "multi",
-        "pre", "post", "sub", "anti", "non", "dis", "mis", "out", "ique", "elle", "ment", "tion",
-        "eur", "euse", "iste", "isme", "able", "oir", "aire", "aux", "eux",
+        "pre", "post", "sub", "anti", "non", "dis", "mis", "out", "ique", "elle", "eur", "euse",
+        "iste", "isme", "oir", "aire", "aux", "eux",
     ];
 
     for &sw in SUBWORDS {
         table.insert(sw.as_bytes(), rank);
         rank += 1;
-        // Also insert space-prefixed variant (BPE encodes `" the"`, `" con"`, etc. as single tokens!)
         let mut sp = Vec::with_capacity(sw.len() + 1);
         sp.push(b' ');
         sp.extend_from_slice(sw.as_bytes());
@@ -580,7 +798,6 @@ fn build_embedded_bpe_table() -> FlatRankTable {
         rank += 1;
     }
 
-    // 4. High-frequency whole words (English, French, Code, JSON Schema, LLM prompts)
     const WHOLE_WORDS: &[&str] = &[
         "a", "I", "to", "of", "in", "is", "it", "on", "as", "be", "at", "by", "or", "an", "if",
         "no", "so", "up", "we", "do", "go", "he", "me", "my", "us", "you", "can", "will", "with",
@@ -598,15 +815,14 @@ fn build_embedded_bpe_table() -> FlatRankTable {
         "delete", "read", "write", "list", "get", "post", "put", "patch", "run", "execute",
         "command", "script", "config", "settings", "options", "version", "id", "uuid", "key",
         "index", "count", "total", "price", "cost", "cache", "batch", "stream", "async", "await",
-        "return", "import", "export", "class", "struct", "enum", "impl", "trait", "fn", "pub",
-        "let", "mut", "var", "def", "self", "Self", "None", "Some", "Ok", "Err", "Vec", "String",
+        "return", "import", "export", "class", "struct", "impl", "trait", "fn", "pub", "let",
+        "mut", "var", "def", "self", "Self", "None", "Some", "Ok", "Err", "Vec", "String",
         "Option", "Result", "print", "println", "console", "log", "server", "client", "api",
         "hello", "world", "helpful", "compute", "str", "usize", "isize", "u8", "u16", "u32",
         "u64", "i32", "i64", "f32", "f64", "bool", "char", "bytes", "slice", "utf", "UTF",
         "ascii", "ASCII", "http", "https", "sql", "SQL", "select", "SELECT", "from", "FROM",
         "where", "WHERE", "join", "JOIN", "order", "ORDER", "group", "GROUP", "limit", "LIMIT",
-        "ification", "ation", "ition", "ution", "ér", "Vér",
-        // French frequent words
+        "ification", "ation", "ition", "ution", "ér", "Vér", "line", "lines", "len",
         "le", "la", "les", "un", "une", "des", "du", "de", "et", "est", "en", "au", "aux", "dans",
         "pour", "par", "sur", "avec", "sans", "sous", "entre", "vers", "chez", "mais", "ou",
         "donc", "car", "ni", "que", "qui", "quoi", "dont", "où", "ce", "cet", "cette", "ces",
@@ -614,7 +830,6 @@ fn build_embedded_bpe_table() -> FlatRankTable {
         "ils", "elles", "être", "avoir", "faire", "dire", "pouvoir", "vouloir", "savoir", "voir",
         "plus", "moins", "très", "bien", "tout", "tous", "toute", "toutes", "comme", "même",
         "autre", "autres", "aussi", "encore", "déjà", "toujours", "jamais",
-        // Contractions
         "'s", "'t", "'re", "'ve", "'m", "'ll", "'d",
     ];
 
@@ -626,7 +841,6 @@ fn build_embedded_bpe_table() -> FlatRankTable {
         sp.extend_from_slice(w.as_bytes());
         table.insert(&sp, rank);
         rank += 1;
-        // Capitalized variant
         let bytes = w.as_bytes();
         if bytes[0].is_ascii_lowercase() {
             let mut cap = bytes.to_vec();
@@ -635,13 +849,12 @@ fn build_embedded_bpe_table() -> FlatRankTable {
             rank += 1;
             let mut sp_cap = Vec::with_capacity(cap.len() + 1);
             sp_cap.push(b' ');
-            sp_cap.extend_from_slice(&cap);
+            sp_cap.extend_slice_compat(&cap);
             table.insert(&sp_cap, rank);
             rank += 1;
         }
     }
 
-    // 5. All 1..=3 digit numbers (0..=999) — exact match with cl100k_base and o200k_base!
     for num in 0u16..1000 {
         let s = num.to_string();
         table.insert(s.as_bytes(), rank);
@@ -651,18 +864,57 @@ fn build_embedded_bpe_table() -> FlatRankTable {
     table
 }
 
+trait ExtendCompat {
+    fn extend_slice_compat(&mut self, s: &[u8]);
+}
+impl ExtendCompat for Vec<u8> {
+    #[inline(always)]
+    fn extend_slice_compat(&mut self, s: &[u8]) {
+        self.extend_from_slice(s);
+    }
+}
+
 // ============================================================================
-// Public Ultra-Fast Counting Entrypoints (Single-Thread + Adaptive Rayon)
+// Public Ultra-Fast Counting Entrypoints (Exact Table Dispatch + Rayon)
 // ============================================================================
 
-const PARALLEL_THRESHOLD_BYTES: usize = 32 * 1024; // 32 KB
+const PARALLEL_THRESHOLD_BYTES: usize = 32 * 1024;
 
-/// Counts tokens for `text` using the specified `TokenizerFamily`.
-/// - Zero heap allocations for texts < 32 KB.
-/// - Automatically scales across CPU cores via `rayon` for texts >= 32 KB.
 #[inline]
 pub fn count_text_tokens(text: &str, family: TokenizerFamily) -> usize {
+    match family {
+        TokenizerFamily::DeepSeekBpe => {
+            if let Some(ds_table) = global_deepseek_table() {
+                return count_raw_with_exact_table(text.as_bytes(), ds_table, PretokMode::DeepSeekV3);
+            }
+        }
+        TokenizerFamily::Cl100kBase => {
+            if let Some(cl_table) = global_cl100k_table() {
+                return count_raw_with_exact_table(text.as_bytes(), cl_table, PretokMode::OpenAiO200k);
+            }
+        }
+        TokenizerFamily::O200kBase => {
+            let o200k = global_bpe_table();
+            if o200k.is_exact_vocab() {
+                return count_raw_with_exact_table(text.as_bytes(), o200k, PretokMode::OpenAiO200k);
+            }
+        }
+        _ => {}
+    }
+
     count_text_tokens_with_table(text, family, global_bpe_table())
+}
+
+#[inline]
+fn count_raw_with_exact_table(bytes: &[u8], table: &FlatRankTable, mode: PretokMode) -> usize {
+    if bytes.is_empty() {
+        return 0;
+    }
+    if bytes.len() >= PARALLEL_THRESHOLD_BYTES {
+        count_bytes_parallel(bytes, table, mode)
+    } else {
+        count_bytes_serial(bytes, table, mode)
+    }
 }
 
 pub fn count_text_tokens_with_table(
@@ -675,26 +927,26 @@ pub fn count_text_tokens_with_table(
         return 0;
     }
 
-    let base_o200k_tokens = if bytes.len() >= PARALLEL_THRESHOLD_BYTES {
-        count_bytes_parallel(bytes, table)
+    let mode = family.pretok_mode();
+    let base_tokens = if bytes.len() >= PARALLEL_THRESHOLD_BYTES {
+        count_bytes_parallel(bytes, table, mode)
     } else {
-        count_bytes_serial(bytes, table)
+        count_bytes_serial(bytes, table, mode)
     };
 
-    adjust_for_tokenizer_family(bytes, base_o200k_tokens, family, table.is_exact_tiktoken())
+    adjust_for_tokenizer_family(bytes, base_tokens, family, table.is_exact_vocab())
 }
 
 #[inline]
-fn count_bytes_serial(bytes: &[u8], table: &FlatRankTable) -> usize {
+fn count_bytes_serial(bytes: &[u8], table: &FlatRankTable, mode: PretokMode) -> usize {
     let mut count = 0usize;
-    pretokenize_fast(bytes, |piece| {
+    pretokenize_with_mode(bytes, mode, |piece| {
         count += count_piece_bpe_zero_alloc(table, piece);
     });
     count
 }
 
-fn count_bytes_parallel(bytes: &[u8], table: &FlatRankTable) -> usize {
-    // Split on clean whitespace / newline boundaries into ~16 KB chunks for optimal L1 cache locality
+fn count_bytes_parallel(bytes: &[u8], table: &FlatRankTable, mode: PretokMode) -> usize {
     let chunk_target = 16 * 1024;
     let mut ranges = Vec::with_capacity((bytes.len() / chunk_target) + 2);
     let mut start = 0usize;
@@ -702,7 +954,6 @@ fn count_bytes_parallel(bytes: &[u8], table: &FlatRankTable) -> usize {
     while start < bytes.len() {
         let mut end = (start + chunk_target).min(bytes.len());
         if end < bytes.len() {
-            // Advance to next newline or ASCII space so we never split inside a UTF-8 char or BPE word
             if let Some(nl) = memchr::memchr(b'\n', &bytes[end..(end + 512).min(bytes.len())]) {
                 end += nl + 1;
             } else {
@@ -717,12 +968,10 @@ fn count_bytes_parallel(bytes: &[u8], table: &FlatRankTable) -> usize {
 
     ranges
         .into_par_iter()
-        .map(|slice| count_bytes_serial(slice, table))
+        .map(|slice| count_bytes_serial(slice, table, mode))
         .sum()
 }
 
-/// Applies calibrated family-specific vocabulary adjustments derived from empirical API tokenization
-/// benchmarks across prose, code, JSON, and CJK scripts.
 #[inline]
 fn adjust_for_tokenizer_family(
     bytes: &[u8],
@@ -734,54 +983,39 @@ fn adjust_for_tokenizer_family(
         return 0;
     }
 
-    // When using the embedded compact BPE table (3.5k core merges vs 200k full vocab),
-    // rare multi-syllable words split into ~18% more subwords than a 200k vocab.
-    // We use SIMD text statistics (code/punct vs non-ASCII vs prose) to calibrate accurately!
     let stats = scan_text_stats(bytes);
 
     let normalized_o200k = if is_exact_o200k {
         base_tokens as f64
     } else {
-        // Calibrate embedded subword BPE -> exact o200k_base density
-        let ascii_alpha_bytes = stats
-            .byte_len
-            .saturating_sub(
-                stats.non_ascii_bytes
-                    + stats.whitespace_bytes
-                    + stats.digit_bytes
-                    + stats.punct_bytes,
-            );
+        let ascii_alpha_bytes = stats.byte_len.saturating_sub(
+            stats.non_ascii_bytes
+                + stats.whitespace_bytes
+                + stats.digit_bytes
+                + stats.punct_bytes,
+        );
         let alpha_ratio = (ascii_alpha_bytes as f64) / (stats.byte_len.max(1) as f64);
-        // Pure punctuation/digits/common keywords are already exact in embedded table;
-        // rare alphabetic prose words merge ~16% denser in full 200k vocab.
         let correction = 1.0 - (0.155 * alpha_ratio);
         (base_tokens as f64 * correction).max(1.0)
     };
 
     let scaled = match family {
         TokenizerFamily::O200kBase => normalized_o200k,
-        // cl100k_base (100k vocab) uses ~3.5% more tokens on prose & ~18% more on non-ASCII than o200k_base
         TokenizerFamily::Cl100kBase => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.032 + 0.15 * non_ascii_ratio)
         }
-        // Anthropic Claude (65k BPE vocab): ~8.5% denser token count than o200k_base on prose/code
         TokenizerFamily::ClaudeBpe => {
             let punct_ratio = (stats.punct_bytes as f64) / (stats.byte_len.max(1) as f64);
             normalized_o200k * (1.082 + 0.06 * punct_ratio)
         }
-        // Google Gemini (256k SentencePiece): slightly more compact than o200k_base (~0.97x), especially on multilingual
         TokenizerFamily::GeminiSentencePiece => normalized_o200k * 0.972,
-        // Llama 3 / 3.1 / 3.3 (128k tiktoken BPE): very close to o200k_base (~1.015x)
         TokenizerFamily::Llama3Bpe => normalized_o200k * 1.015,
-        // DeepSeek V3 / R1 (128k BPE, dense CJK & code vocabulary): ~0.985x on code/CJK, ~1.02x on English
         TokenizerFamily::DeepSeekBpe => {
             let non_ascii_ratio = (stats.non_ascii_bytes as f64) / (stats.byte_len.max(1) as f64);
-            normalized_o200k * (1.018 - 0.10 * non_ascii_ratio).max(0.85)
+            normalized_o200k * (1.018 - 0.10 * non_ascii_ratio).max(0.82)
         }
-        // Qwen 2.5 / 3 (152k BPE)
         TokenizerFamily::QwenBpe => normalized_o200k * 1.008,
-        // Mistral Tekken (131k BPE)
         TokenizerFamily::MistralTekken => normalized_o200k * 1.012,
     };
 

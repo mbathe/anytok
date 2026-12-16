@@ -123,7 +123,28 @@ impl NormalizedPayload {
                 }
                 return out;
             }
-            Value::Object(_) => {}
+            Value::Object(map) => {
+                // Only parse `{...}` as an LLM API request envelope if it actually contains
+                // at least one LLM request field; otherwise treat arbitrary JSON documents
+                // (e.g. package.json, JSON schemas, database rows) as raw text!
+                let is_llm_envelope = [
+                    "messages",
+                    "contents",
+                    "input",
+                    "prompt",
+                    "system",
+                    "instructions",
+                    "systemInstruction",
+                    "system_instruction",
+                    "tools",
+                    "functions",
+                ]
+                .iter()
+                .any(|k| map.contains_key(*k));
+                if !is_llm_envelope {
+                    return Self::from_plain_text(val.to_string());
+                }
+            }
             _ => return Self::from_plain_text(val.to_string()),
         }
 

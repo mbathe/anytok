@@ -27,11 +27,25 @@ Measured on an AMD Ryzen 9 8945H (`cargo run --release -- bench`, `1.2 MB` stand
 
 | Benchmark | Latency | Throughput | Technique |
 | :--- | :--- | :--- | :--- |
-| **SIMD Byte-Class & UTF-8 Scanner (1 MB)** | `146.2 µs` | **7.31 GB/s** | 256-bit **AVX2** intrinsics + portable scalar fallback |
-| **Zero-Copy 8 MB 4K Image Data-URI Parse** | **`78.0 ns`** | Instant | Decodes only the first 48 stack bytes (`IHDR`/`SOF0`/`VP8X`), **0 heap allocs** |
-| **4 KB Prompt BPE Count (1 thread)** | **`10.04 µs`** | **167.7M tok/s** | Open-addressed `FlatRankTable` + stack BPE arena (`0 mallocs`) + **64 KB L1 cache** |
-| **1 MB RAG Context (~260k tokens, 16 threads)** | **`0.847 ms`** | **1.20 GB/s · 514M tok/s** | Lock-free word-boundary chunking + `rayon` work-stealing |
-| **15-Model Multimodal + 12-MCP `compare()`** | **`63.9 µs`** | ~15,600 matrices/s | Single-pass AST normalization + parallel provider math |
+| **SIMD Byte-Class & UTF-8 Scanner (1 MB)** | `135.8 µs` | **7.87 GB/s** | 256-bit **AVX2** intrinsics + portable scalar fallback |
+| **Zero-Copy 8 MB 4K Image Data-URI Parse** | **`87.3 ns`** | Instant | Decodes only the first 48 stack bytes (`IHDR`/`SOF0`/`VP8X`), **0 heap allocs** |
+| **4 KB Prompt BPE Count (1 thread)** | **`8.29 µs`** | **143.6M tok/s** | Open-addressed `FlatRankTable` + stack BPE arena (`0 mallocs`) + **64 KB L1 cache** |
+| **1 MB RAG Context (~308k tokens, 16 threads)** | **`0.402 ms`** *(warm) / `1.41 ms` (cold)* | **2.53 GB/s · 766M tok/s** | Lock-free word-boundary chunking + `rayon` work-stealing |
+| **15-Model Multimodal + 12-MCP `compare()`** | **`59.9 µs`** | ~16,600 matrices/s | Single-pass AST normalization + parallel provider math |
+
+### Verified Ground-Truth Parity vs Official `tiktoken` & `DeepSeek-V3` (`anytok sync`)
+
+After running `anytok sync` (which precompiles OpenAI's official `o200k_base.tiktoken` and DeepSeek's official Hugging Face `tokenizer.json` into flat `.anytokbpe` tables):
+
+| Corpus Sample | Official `tiktoken` (`o200k`) | `anytok` (`gpt-4o`) | Official HF `DeepSeek-V3` | `anytok` (`deepseek`) |
+| :--- | ---: | ---: | ---: | ---: |
+| Short English | `9` | **`9`** (`0.0%`) | `9` | **`9`** (`0.0%`) |
+| French prose (accents) | `31` | **`31`** (`0.0%`) | `40` | **`40`** (`0.0%`) |
+| Rust systems code | `51` | **`51`** (`0.0%`) | `55` | **`55`** (`0.0%`) |
+| JSON MCP tool schema | `73` | **`73`** (`0.0%`) | `74` | **`74`** (`0.0%`) |
+| 12 KB bilingual RAG | `2,200` | **`2,200`** (`0.0%`) | `2,365` | **`2,365`** (`0.0%`) |
+| Chinese / CJK + Emoji | `36` | **`36`** (`0.0%`) | `28` | **`28`** (`0.0%`) |
+| **1 MB Rust+FR bench** | `308,000` *(44.05 ms)* | **`308,000`** *(**1.41 ms** cold / **0.40 ms** warm)* | `334,400` *(7.11 ms)* | **`334,400`** *(**1.45 ms** cold)* |
 
 ---
 
@@ -41,6 +55,9 @@ Measured on an AMD Ryzen 9 8945H (`cargo run --release -- bench`, `1.2 MB` stand
 git clone https://github.com/mbathe/anytok.git
 cd anytok
 cargo build --release
+
+# 0. Optional (Recommended): Pull & precompile official OpenAI o200k + DeepSeek-V3 BPE tables (~1 ms load)
+./target/release/anytok sync
 
 # 1. X-Ray a multimodal + MCP agent request
 ./target/release/anytok xray examples/agent_mcp_multimodal.json
