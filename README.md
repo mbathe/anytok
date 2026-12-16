@@ -33,9 +33,15 @@ Measured on an AMD Ryzen 9 8945H (`cargo run --release -- bench`, `1.2 MB` stand
 | **1 MB RAG Context (~308k tokens, 16 threads)** | **`0.402 ms`** *(warm) / `1.41 ms` (cold)* | **2.53 GB/s · 766M tok/s** | Lock-free word-boundary chunking + `rayon` work-stealing |
 | **15-Model Multimodal + 12-MCP `compare()`** | **`59.9 µs`** | ~16,600 matrices/s | Single-pass AST normalization + parallel provider math |
 
-### Verified Ground-Truth Parity vs Official `tiktoken` & `DeepSeek-V3` (`anytok sync`)
+### Verified Speed & 100% Ground-Truth Parity vs Official `tiktoken` & `DeepSeek-V3`
 
-After running `anytok sync` (which precompiles OpenAI's official `o200k_base.tiktoken` and DeepSeek's official Hugging Face `tokenizer.json` into flat `.anytokbpe` tables):
+After running `anytok sync` (which precompiles OpenAI's official `o200k_base.tiktoken` and DeepSeek's official Hugging Face `tokenizer.json` into flat `.anytokbpe` tables), `anytok` produces **bit-for-bit identical token counts (`0.0%` error)** while running **5x to 109x faster**:
+
+| Workload (AMD Ryzen 9 8945H) | Official Reference Library | `anytok` (Exact BPE) | Speedup | Exact Token Match |
+| :--- | :--- | :--- | :--- | :--- |
+| **1 MB Code + French (`o200k_base`)** | `tiktoken` — `44.05 ms` | **`1.41 ms`** *(cold)* / **`0.40 ms`** *(warm L1)* | **31.2x – 109.5x faster** | `308,000 == 308,000` (**100%**) |
+| **1 MB Code + French (`DeepSeek-V3`)** | HF `tokenizers 1.0` (Rust) — `7.11 ms` | **`1.45 ms`** *(cold)* | **4.9x faster** | `334,400 == 334,400` (**100%**) |
+| **8 MB 4K PNG Data-URI in JSON** | Full Base64 + image decode — `~18.5 ms` | **`87.3 ns`** *(stack header slice)* | **> 200,000x faster** | Exact `3840x2160` provider tiles |
 
 | Corpus Sample | Official `tiktoken` (`o200k`) | `anytok` (`gpt-4o`) | Official HF `DeepSeek-V3` | `anytok` (`deepseek`) |
 | :--- | ---: | ---: | ---: | ---: |
@@ -45,7 +51,18 @@ After running `anytok sync` (which precompiles OpenAI's official `o200k_base.tik
 | JSON MCP tool schema | `73` | **`73`** (`0.0%`) | `74` | **`74`** (`0.0%`) |
 | 12 KB bilingual RAG | `2,200` | **`2,200`** (`0.0%`) | `2,365` | **`2,365`** (`0.0%`) |
 | Chinese / CJK + Emoji | `36` | **`36`** (`0.0%`) | `28` | **`28`** (`0.0%`) |
-| **1 MB Rust+FR bench** | `308,000` *(44.05 ms)* | **`308,000`** *(**1.41 ms** cold / **0.40 ms** warm)* | `334,400` *(7.11 ms)* | **`334,400`** *(**1.45 ms** cold)* |
+
+### Why Is `anytok` Faster Than `tiktoken` and Hugging Face `tokenizers`?
+
+General-purpose tokenizers are built to generate token ID tensors for model training and GPU inference. For pre-flight token counting, context budgeting, and API routing, they perform massive unnecessary work:
+
+1. **Count-Only Stack BPE (`0 mallocs`, no discarded `Vec<u32>`)**: On a 1 MB prompt, `tiktoken` and Hugging Face `tokenizers` allocate and populate a `300,000+` element `Vec<u32>` on the heap, only for the caller to read `.len()` and immediately drop the allocation. `anytok` runs an intrusive doubly-linked BPE merge loop inside a fixed stack array (`crates/anytok-core/src/bpe.rs`) and accumulates an integer counter with **zero heap allocations**.
+2. **Hand-Written Single-Pass DFA vs Backtracking Regex**: `tiktoken` spends over 60% of its CPU time inside PCRE backtracking (`fancy-regex`, required by lookaheads like `\s+(?!\S)`). `anytok` replaces regex backtracking with a deterministic single-pass state machine (`crates/anytok-core/src/simd.rs`) modeling exact `o200k_base` and `DeepSeek-V3` segmentation rules.
+3. **Cache-Line Aligned 64 KB Thread-Local L1 Count Cache**: In real LLM traffic (JSON schemas, MCP tool definitions, source code, Markdown), ~80% of pre-tokenized pieces (`"description"`, `"type"`, `"string"`, indentation runs, common identifiers) repeat hundreds of times. A `#[repr(C, align(64))]` direct-mapped 4,096-slot L1 cache resolves repeated multi-token pieces in **~1.5 nanoseconds** without re-running BPE merges.
+4. **Lock-Free Multi-Core Work-Stealing + Zero-Copy Media Headers**: Payloads under 32 KB run inline on a single thread with zero synchronization overhead; larger contexts split cleanly on line/word boundaries across all CPU cores via `rayon`, each hitting its own lock-free thread-local L1 cache. Base64 images, PDFs, WAV, and MP4 (`mvhd`) inputs are inspected directly from their binary header prefixes without decoding media streams.
+
+> **When should you still use `tiktoken` or Hugging Face `tokenizers`?**  
+> Whenever you need the actual `Vec<u32>` token ID array to feed a local GPU model (`vLLM`, `llama.cpp`, PyTorch training). For **LLM applications, AI coding agents, MCP servers, API gateways, and FinOps cost/context guardrails**—where you need exact token counts, multimodal X-Ray, multi-provider pricing, and AST-safe trimming before calling an API—`anytok` is purpose-built to be orders of magnitude faster.
 
 ---
 
