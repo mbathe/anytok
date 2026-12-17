@@ -124,6 +124,16 @@ char* anytok_list_models_json(size_t* out_len);
 /* Frees a string returned by `anytok_*_json`. Safe to call with NULL. */
 void anytok_free_string(char* ptr);
 
+/*
+ * Returns 1 if `model` uses an embedded official open vocabulary (100% bit-for-bit exact),
+ * 0 if `model` uses a closed proprietary server-only tokenizer (Claude, Gemini, Nova, Grok-3/4),
+ * -1 if `model` is unknown, or -2 if a Rust panic was safely caught.
+ */
+int32_t anytok_is_exact_model(
+    const uint8_t* model_ptr,
+    size_t model_len
+);
+
 /* Test entrypoint: triggers a simulated Rust panic inside `catch_unwind` and returns -2 when caught safely. */
 int32_t anytok_test_simulate_panic(void);
 

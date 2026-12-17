@@ -15,7 +15,7 @@ use anytok_core::{
     CompatibilityStatus, CostOptions, FitOptions, FlatRankTable, NormalizedPayload,
     TokenizerFamily, WarningSeverity, audit_directory,
     bpe::{anytok_cache_dir, count_text_with_exact_table, preload_all_exact_tables},
-    compare, count, count_text_tokens, count_text_tokens_with_special, fit_json_payload,
+    compare, count, count_model_tokens_with_special, count_text_tokens, fit_json_payload,
     global_bpe_table, global_registry, inspect_image_base64_or_data_uri,
     simd::{is_pure_ascii_simd, scan_text_stats},
     version, xray,
@@ -296,26 +296,34 @@ fn cmd_count(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| format!("Unknown model '{target}'"))?;
         let t0 = Instant::now();
         let raw_tok = if flags.special_tokens {
-            count_text_tokens_with_special(&raw, spec.tokenizer)
+            count_model_tokens_with_special(&raw, target, &spec.id, spec.tokenizer)
         } else {
             count_text_tokens(&raw, spec.tokenizer)
         };
         let elapsed = t0.elapsed();
+        let is_exact = spec.is_exact_tokenizer();
         if flags.json_out {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
                     "model_id": spec.id,
                     "raw_tokens": raw_tok,
+                    "exact_tokenizer": is_exact,
                     "elapsed_us": elapsed.as_secs_f64() * 1_000_000.0
                 }))
                 .unwrap()
             );
         } else {
+            let mode_label = if is_exact {
+                "exact open tokenizer"
+            } else {
+                "calibrated local approximation — closed proprietary tokenizer"
+            };
             println!(
-                "{BOLD}{CYAN}Model:{RESET} {}  {DIM}(raw tokenizer · {:.1} µs){RESET}\n\
+                "{BOLD}{CYAN}Model:{RESET} {}  {DIM}({} · {:.1} µs){RESET}\n\
                  {BOLD}Raw Tokens:{RESET}    {GREEN}{BOLD}{}{RESET}",
                 spec.id,
+                mode_label,
                 elapsed.as_secs_f64() * 1_000_000.0,
                 format_num(raw_tok)
             );
@@ -341,10 +349,15 @@ fn cmd_count(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
+    let acc_label = if res.exact_tokenizer {
+        format!("{:.1}% verified accuracy · exact open tokenizer", res.verified_accuracy)
+    } else {
+        format!("~{:.1}% calibrated approximation · closed proprietary tokenizer", res.verified_accuracy)
+    };
     println!(
-        "{BOLD}{CYAN}Model:{RESET} {}  {DIM}({:.1}% verified accuracy · {:.1} µs){RESET}",
+        "{BOLD}{CYAN}Model:{RESET} {}  {DIM}({} · {:.1} µs){RESET}",
         res.model_id,
-        res.verified_accuracy,
+        acc_label,
         elapsed.as_secs_f64() * 1_000_000.0
     );
     println!(

@@ -53,6 +53,9 @@ def collect_corpora():
         ("torture:long_dividers_cjk", "// " + "=" * 350 + "\n" + "人工智能深度学习自然语言处理大模型分词器性能优化测试" * 20),
         ("torture:contractions_case", "'Documents 'documents 'SELECT 'select 'Version 'version 'RE 'LL DON'T don'tknow 'Documents"),
         ("torture:rare_unicode_c1", "A\u0085B\u0084C\u0000D\u2581E\ufffdF\u32ffG\U0001fbf0H\u095bI"),
+        ("torture:space_rare_ideographs", " \U00022c87 \uf900 \u3400 \u9fa6 \U0002a700 \u061c\u05ff"),
+        ("torture:kana_compat_combining", "\u3057\u309b \u3057\u30a0 ｶﾞｷﾞｸﾞ ﾊﾟｿｺﾝ \ufefb\u064b"),
+        ("torture:added_special_tokens", "<think>step 1</think> ｜DSML｜ <dsml:fn>x</dsml:fn> <tool_response>ok</tool_response> <|audio_pad|> <|im_end|>"),
     ]
     texts.extend(torture)
     return texts
@@ -69,9 +72,13 @@ def main():
     if os.path.isdir(SWEEP):
         tekken_list = [p for p in sorted(glob.glob(f"{SWEEP}/mistralai__*.json")) if "Large-4" not in p]
         extra = [
-            ("deepseek/deepseek-v4-pro", f"{SWEEP}/deepseek-ai__DeepSeek-V3.json"),
+            ("deepseek/deepseek-v4-flash", f"{SWEEP}/deepseek-ai__DeepSeek-V4-Flash.json"),
+            ("deepseek/deepseek-v3", f"{SWEEP}/deepseek-ai__DeepSeek-V3.json"),
             ("qwen/qwen-2.5-72b-instruct", f"{SWEEP}/Qwen__Qwen2.5-72B-Instruct.json"),
+            ("qwen/qwen3-coder", f"{SWEEP}/Qwen__Qwen3-Coder-30B-A3B-Instruct.json"),
+            ("xiaomi/mimo-v2.5", f"{SWEEP}/XiaomiMiMo__MiMo-V2.6-Pro-RL.json"),
             ("qwen/qwen4-max", f"{SWEEP}/Qwen__Qwen3.5-35B-A3B.json"),
+            ("z-ai/glm-4.6", f"{SWEEP}/zai-org__GLM-4.6.json"),
             ("z-ai/glm-5", f"{SWEEP}/zai-org__GLM-5.json"),
             ("BAAI/bge-m3", f"{SWEEP}/intfloat__multilingual-e5-small.json"),
         ]

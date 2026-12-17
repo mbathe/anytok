@@ -10,8 +10,8 @@ use std::str;
 
 use anytok_core::{
     CostOptions, FitOptions, NormalizedPayload, audit_directory,
-    bpe::{count_text_tokens, count_text_tokens_with_special, preload_all_exact_tables},
-    compare, count, fit_json_payload, global_registry, xray,
+    bpe::{count_model_tokens_with_special, count_text_tokens, preload_all_exact_tables},
+    compare, count, fit_json_payload, global_registry, is_exact_model, xray,
 };
 use rayon::prelude::*;
 use serde::Serialize;
@@ -148,7 +148,7 @@ pub unsafe extern "C" fn anytok_count_raw_slice_ext(
             return -1;
         };
         if allow_special != 0 {
-            count_text_tokens_with_special(&text, spec.tokenizer) as i64
+            count_model_tokens_with_special(&text, model_id, &spec.id, spec.tokenizer) as i64
         } else {
             count_text_tokens(&text, spec.tokenizer) as i64
         }
@@ -428,6 +428,30 @@ pub unsafe extern "C" fn anytok_free_string(ptr: *mut c_char) {
             }
         }
     }));
+}
+
+/// Returns `1` if `model` uses an embedded official open vocabulary (`100%` bit-for-bit exact),
+/// `0` if `model` uses a closed proprietary server-only tokenizer (`Claude`, `Gemini`, `Nova`, `Grok-3/4`)
+/// where `anytok` provides a local calibrated approximation, `-1` if `model` is unknown, or `-2` on caught panic.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anytok_is_exact_model(
+    model_ptr: *const u8,
+    model_len: usize,
+) -> i32 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
+            return -1;
+        };
+        let model_id = model_opt.unwrap_or("openai/gpt-4o");
+        match is_exact_model(model_id) {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        }
+    })) {
+        Ok(rc) => rc,
+        Err(_) => -2,
+    }
 }
 
 /// Test-only FFI entrypoint that intentionally triggers a Rust `panic!()` inside `catch_unwind`

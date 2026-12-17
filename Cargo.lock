@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anytok-core",
  "rayon",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "memchr",
  "miniz_oxide",
@@ -40,11 +40,12 @@ dependencies = [
  "toml",
  "unicode-general-category",
  "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]
 name = "anytok-ffi"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anytok-core",
  "rayon",
@@ -54,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-node"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anytok-core",
  "napi",
@@ -67,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-py"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anytok-core",
  "pyo3",

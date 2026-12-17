@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Summary statistics gathered in a single SIMD pass over a UTF-8 buffer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -779,64 +780,64 @@ impl XlmrPrecompiledTrie {
     }
 
     #[inline]
-    fn transform(&self, utf8: &[u8], out: &mut Vec<u8>) {
-        let n = utf8.len();
+    fn lookup_first_prefix(&self, utf8: &[u8]) -> Option<&[u8]> {
         let n_units = self.units.len();
         let units = self.units.as_slice();
-        let pool = self.pool.as_slice();
         let root_unit = units[0];
-        let root_base = ((root_unit >> 10) << ((root_unit & 0x200) >> 6)) as usize;
+        let mut node_pos = ((root_unit >> 10) << ((root_unit & 0x200) >> 6)) as usize;
 
-        let mut i = 0usize;
-        while i < n {
-            let mut node_pos = root_base;
-            let mut best_val = usize::MAX;
-            let mut best_len = 0usize;
-            let mut j = i;
-
-            while j < n {
-                let c = unsafe { *utf8.get_unchecked(j) } as usize;
-                node_pos ^= c;
-                if node_pos >= n_units {
-                    break;
-                }
-                let u = unsafe { *units.get_unchecked(node_pos) };
-                if ((u & 0x8000_00FF) as usize) != c {
-                    break;
-                }
-                let off = ((u >> 10) << ((u & 0x200) >> 6)) as usize;
-                node_pos ^= off;
-                if (u & 0x100) != 0 && node_pos < n_units {
-                    best_val = (unsafe { *units.get_unchecked(node_pos) } & 0x7FFF_FFFF) as usize;
-                    best_len = j - i + 1;
-                }
-                if off == 0 {
-                    break;
-                }
-                j += 1;
+        for &b in utf8 {
+            let c = b as usize;
+            node_pos ^= c;
+            if node_pos >= n_units {
+                break;
             }
+            let u = unsafe { *units.get_unchecked(node_pos) };
+            if ((u & 0x8000_00FF) as usize) != c {
+                break;
+            }
+            let off = ((u >> 10) << ((u & 0x200) >> 6)) as usize;
+            node_pos ^= off;
+            if (u & 0x100) != 0 && node_pos < n_units {
+                let val = (unsafe { *units.get_unchecked(node_pos) } & 0x7FFF_FFFF) as usize;
+                if val >= self.pool.len() {
+                    return Some(&[]);
+                }
+                let rem = &self.pool[val..];
+                let nul = memchr::memchr(0, rem).unwrap_or(rem.len());
+                return Some(&rem[..nul]);
+            }
+            if off == 0 {
+                break;
+            }
+        }
+        None
+    }
 
-            if best_len > 0 {
-                if best_val < pool.len() {
-                    let rem = &pool[best_val..];
-                    let nul = memchr::memchr(0, rem).unwrap_or(rem.len());
-                    out.extend_from_slice(&rem[..nul]);
-                }
-                i += best_len;
-            } else {
-                let b0 = utf8[i];
-                let cw = if b0 < 0x80 {
-                    1
-                } else if b0 < 0xE0 {
-                    2
-                } else if b0 < 0xF0 {
-                    3
+    /// Exact Hugging Face `spm_precompiled::Precompiled::transform` semantics:
+    /// walks Extended Grapheme Clusters (`< 6` UTF-8 bytes tried as whole grapheme returning first prefix match,
+    /// else codepoint-by-codepoint; characters unassigned in Unicode 16 are not merged as grapheme extenders).
+    #[inline]
+    fn transform_str(&self, s: &str, out: &mut Vec<u8>) {
+        for g in s.graphemes(true) {
+            let gb = g.as_bytes();
+            if gb.len() < 6
+                && !g
+                    .chars()
+                    .skip(1)
+                    .any(|c| get_general_category(c) == GeneralCategory::Unassigned)
+                && let Some(norm) = self.lookup_first_prefix(gb)
+            {
+                out.extend_from_slice(norm);
+                continue;
+            }
+            for (byte_off, ch) in g.char_indices() {
+                let slice = &gb[byte_off..byte_off + ch.len_utf8()];
+                if let Some(norm) = self.lookup_first_prefix(slice) {
+                    out.extend_from_slice(norm);
                 } else {
-                    4
+                    out.extend_from_slice(slice);
                 }
-                .min(n - i);
-                out.extend_from_slice(&utf8[i..i + cw]);
-                i += cw;
             }
         }
     }
@@ -845,7 +846,7 @@ impl XlmrPrecompiledTrie {
 static XLMR_PRECOMPILED_TRIE: OnceLock<XlmrPrecompiledTrie> = OnceLock::new();
 
 /// Exact XLM-RoBERTa / SentencePiece Unigram `Precompiled(nmt_nfkc)` + `Replace(" {2,}", " ")` + `Metaspace`.
-/// Uses the official 237 KB SentencePiece Darts-clone double-array trie (`1,112,064 / 1,112,064` Unicode parity!).
+/// Uses the official 237 KB SentencePiece Darts-clone double-array trie with exact `spm_precompiled` grapheme semantics!
 fn pretokenize_xlmr_unigram<F>(bytes: &[u8], emit_trailing_ws: bool, on_piece: &mut F)
 where
     F: FnMut(&[u8]),
@@ -866,7 +867,7 @@ where
 
     let trie = XLMR_PRECOMPILED_TRIE.get_or_init(XlmrPrecompiledTrie::load);
     let mut norm = Vec::with_capacity(valid_utf8.len() + 16);
-    trie.transform(valid_utf8.as_bytes(), &mut norm);
+    trie.transform_str(&valid_utf8, &mut norm);
 
     if norm.is_empty() {
         return;
@@ -1439,9 +1440,9 @@ where
                     on_piece(&bytes[start..i]);
                     continue;
                 }
-                if b == b' ' && is_ascii_punct_or_sym(nb) {
+                if b == b' ' && is_ascii_punct_for_mode(nb, mode) {
                     i += 2;
-                    while i < len && is_ascii_punct_or_sym(bytes[i]) {
+                    while i < len && is_ascii_punct_for_mode(bytes[i], mode) {
                         i += 1;
                     }
                     while mode != PretokMode::SuperBpeO200k
@@ -1515,14 +1516,16 @@ where
         }
 
         i += 1;
-        while i < len && is_ascii_punct_or_sym(bytes[i]) {
+        while i < len && is_ascii_punct_for_mode(bytes[i], mode) {
             i += 1;
         }
-        while mode != PretokMode::SuperBpeO200k
-            && i < len
-            && (bytes[i] == b'\r' || bytes[i] == b'\n' || (slash && bytes[i] == b'/'))
-        {
-            i += 1;
+        if is_ascii_punct_for_mode(b, mode) {
+            while mode != PretokMode::SuperBpeO200k
+                && i < len
+                && (bytes[i] == b'\r' || bytes[i] == b'\n' || (slash && bytes[i] == b'/'))
+            {
+                i += 1;
+            }
         }
         on_piece(&bytes[start..i]);
     }
@@ -1617,8 +1620,14 @@ fn match_ascii_contraction(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 #[inline(always)]
-fn is_ascii_punct_or_sym(b: u8) -> bool {
-    b > 0x20 && b < 0x80 && !b.is_ascii_alphanumeric()
+fn is_ascii_punct_for_mode(b: u8, mode: PretokMode) -> bool {
+    if mode == PretokMode::DeepSeekV3 {
+        b > 0x20 && b < 0x7F && !b.is_ascii_alphanumeric()
+    } else {
+        b < 0x80
+            && !b.is_ascii_alphanumeric()
+            && !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C)
+    }
 }
 
 // ============================================================================
@@ -1631,8 +1640,6 @@ enum CpKind {
     LetterLower,
     LetterNeutral,
     Mark,
-    Han,
-    Kana,
     Digit,
     Newline,
     Space,
@@ -1645,31 +1652,154 @@ impl CpKind {
     fn is_gpt2_letter(self) -> bool {
         matches!(
             self,
-            Self::LetterUpper | Self::LetterLower | Self::LetterNeutral | Self::Han | Self::Kana
+            Self::LetterUpper | Self::LetterLower | Self::LetterNeutral
         )
     }
+}
 
-    #[inline(always)]
-    fn is_any_letter(self, mode: PretokMode) -> bool {
-        match self {
-            Self::LetterUpper | Self::LetterLower | Self::LetterNeutral => true,
-            Self::Mark => mode.includes_combining_marks_in_word(),
-            Self::Kana => mode != PretokMode::DeepSeekV3,
-            Self::Han => !matches!(mode, PretokMode::DeepSeekV3 | PretokMode::Kimi),
-            _ => false,
+/// DeepSeek-V3/V4 Split-2 literal range `[一-龥぀-ゟ゠-ヿ]+` (`0x4E00..=0x9FA5 | 0x3040..=0x30FF`).
+/// Note: characters outside this exact range (such as `U+3400..=U+4DBF`, `U+9FA6..=U+9FFF`, `U+F900..=U+FAFF`, `U+20000..=U+323AF`)
+/// are NOT pre-split by Split 2 and participate in Split 3 `[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+`!
+#[inline(always)]
+fn is_deepseek_cjk_kana(cp: u32) -> bool {
+    (0x4E00..=0x9FA5).contains(&cp) || (0x3040..=0x30FF).contains(&cp)
+}
+
+#[inline(always)]
+fn is_deepseek_kana_non_lm(cp: u32) -> bool {
+    matches!(cp, 0x3040 | 0x3097 | 0x3098 | 0x309B | 0x309C | 0x30A0 | 0x30FB)
+}
+
+#[inline]
+fn emit_deepseek_split2_subpieces<F>(sub: &[u8], on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    let slen = sub.len();
+    let mut p = 0usize;
+    while p < slen {
+        let (cp, w) = decode_utf8_at(sub, p);
+        if matches!(cp, 0x309B | 0x309C | 0x30A0 | 0x30FB) {
+            let s = p;
+            p += w;
+            while p < slen {
+                let (c2, w2) = decode_utf8_at(sub, p);
+                if matches!(c2, 0x309B | 0x309C | 0x30A0 | 0x30FB) {
+                    p += w2;
+                } else {
+                    break;
+                }
+            }
+            on_piece(&sub[s..p]);
+        } else if matches!(cp, 0x3040 | 0x3097 | 0x3098) {
+            let s = p;
+            let mut last_cn = p;
+            let mut cn_count = 1usize;
+            p += w;
+            while p < slen {
+                let (c2, w2) = decode_utf8_at(sub, p);
+                if matches!(c2, 0x3040 | 0x3097 | 0x3098) {
+                    last_cn = p;
+                    cn_count += 1;
+                    p += w2;
+                } else {
+                    break;
+                }
+            }
+            if p < slen {
+                let (ncp, nw) = decode_utf8_at(sub, p);
+                if !is_deepseek_kana_non_lm(ncp) {
+                    if cn_count == 1 {
+                        p += nw;
+                        while p < slen {
+                            let (c3, w3) = decode_utf8_at(sub, p);
+                            if !is_deepseek_kana_non_lm(c3) {
+                                p += w3;
+                            } else {
+                                break;
+                            }
+                        }
+                        on_piece(&sub[s..p]);
+                        continue;
+                    } else {
+                        on_piece(&sub[s..last_cn]);
+                        p = last_cn;
+                        continue;
+                    }
+                }
+            }
+            on_piece(&sub[s..p]);
+        } else {
+            let s = p;
+            p += w;
+            while p < slen {
+                let (c2, w2) = decode_utf8_at(sub, p);
+                if !is_deepseek_kana_non_lm(c2) {
+                    p += w2;
+                } else {
+                    break;
+                }
+            }
+            on_piece(&sub[s..p]);
         }
     }
+}
 
-    #[inline(always)]
-    fn is_punct_for_mode(self, mode: PretokMode) -> bool {
-        match self {
-            Self::PunctOrSymbol => true,
-            // In `DeepSeekV3`, ` ?[\p{P}\p{S}]+[\r\n]*` matches ONLY `\p{P}|\p{S}` (NOT `\p{C}` like PUA `\uF800`!),
-            // whereas `[^\s\p{L}\p{N}]+` in OpenAI/Qwen/Llama/Mistral/Kimi DOES match `\p{C}`!
-            Self::OtherControl => mode != PretokMode::DeepSeekV3,
-            Self::Mark => !mode.includes_combining_marks_in_word() && mode != PretokMode::DeepSeekV3,
-            _ => false,
-        }
+/// Kimi `[\p{Han}]` Unicode Script=Han predicate (only for assigned Letters + `U+3007` `Nl`!).
+#[inline(always)]
+fn is_kimi_han(cp: u32, kind: CpKind) -> bool {
+    if cp == 0x3007 || (0x3021..=0x3029).contains(&cp) || (0x3038..=0x303A).contains(&cp) {
+        return true;
+    }
+    if !matches!(kind, CpKind::LetterNeutral) {
+        return false;
+    }
+    (0x4E00..=0x9FFF).contains(&cp)
+        || (0x3400..=0x4DBF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0x2E80..=0x2EFF).contains(&cp)
+        || cp == 0x3005
+        || cp == 0x303B
+        || (0x20000..=0x2A6DF).contains(&cp)
+        || (0x2A700..=0x2B73F).contains(&cp)
+        || (0x2B740..=0x2B81F).contains(&cp)
+        || (0x2B820..=0x2CEAF).contains(&cp)
+        || (0x2CEB0..=0x2EBE0).contains(&cp)
+        || (0x2EBF0..=0x2EE5D).contains(&cp)
+        || (0x30000..=0x323AF).contains(&cp)
+        || (0x2F800..=0x2FA1F).contains(&cp)
+}
+
+#[inline(always)]
+fn is_word_cp_for_mode(cp: u32, kind: CpKind, mode: PretokMode) -> bool {
+    if mode == PretokMode::DeepSeekV3 && is_deepseek_cjk_kana(cp) {
+        return false;
+    }
+    if mode == PretokMode::Kimi && is_kimi_han(cp, kind) {
+        return false;
+    }
+    match kind {
+        CpKind::LetterUpper | CpKind::LetterLower | CpKind::LetterNeutral => true,
+        CpKind::Mark => mode.includes_combining_marks_in_word(),
+        _ => false,
+    }
+}
+
+#[inline(always)]
+fn is_punct_cp_for_mode(cp: u32, kind: CpKind, mode: PretokMode) -> bool {
+    if mode == PretokMode::DeepSeekV3 && is_deepseek_cjk_kana(cp) {
+        return false;
+    }
+    if mode == PretokMode::Kimi && is_kimi_han(cp, kind) {
+        return false;
+    }
+    match kind {
+        CpKind::PunctOrSymbol => true,
+        // In `DeepSeekV3`, ` ?[\p{P}\p{S}]+[\r\n]*` matches ONLY `\p{P}|\p{S}` (NOT `\p{C}` like `\u061C`, `\u05FF`, `\uF800`),
+        // whereas `[^\s\p{L}\p{N}]+` in OpenAI/Qwen/Llama/Mistral/Kimi DOES match `\p{C}`!
+        CpKind::OtherControl => mode != PretokMode::DeepSeekV3,
+        CpKind::Mark => !mode.includes_combining_marks_in_word() && mode != PretokMode::DeepSeekV3,
+        _ => false,
     }
 }
 
@@ -1701,21 +1831,6 @@ fn decode_utf8_at(bytes: &[u8], i: usize) -> (u32, usize) {
 }
 
 #[inline(always)]
-fn is_han_cp(cp: u32) -> bool {
-    (0x4E00..=0x9FFF).contains(&cp)
-        || (0x3400..=0x4DBF).contains(&cp)
-        || (0xF900..=0xFAFF).contains(&cp)
-        || (0x20000..=0x2A6DF).contains(&cp)
-        || (0x2A700..=0x2B73F).contains(&cp)
-        || (0x2B740..=0x2B81F).contains(&cp)
-        || (0x2B820..=0x2CEAF).contains(&cp)
-        || (0x2CEB0..=0x2EBE0).contains(&cp)
-        || (0x30000..=0x323AF).contains(&cp)
-        || (0x2F800..=0x2FA1F).contains(&cp)
-        || cp == 0x3007
-}
-
-#[inline(always)]
 fn classify_cp(cp: u32) -> CpKind {
     if cp < 0x80 {
         let b = cp as u8;
@@ -1737,12 +1852,6 @@ fn classify_cp(cp: u32) -> CpKind {
         return CpKind::PunctOrSymbol;
     }
 
-    if (0x3040..=0x309F).contains(&cp) || (0x30A0..=0x30FF).contains(&cp) {
-        return CpKind::Kana;
-    }
-    if is_han_cp(cp) {
-        return CpKind::Han;
-    }
     if cp == 0x0085 {
         return CpKind::Space;
     }
@@ -1795,6 +1904,47 @@ where
             }
         }
 
+        // DeepSeek-V3/V4 Split 1 (`\p{N}{1,3}`) runs BEFORE Split 2 (`[一-龥぀-ゟ゠-ヿ]+`):
+        // (No `\p{N}` exists inside `0x4E00..=0x9FA5 | 0x3040..=0x30FF`, so checking Split 2 here is exact!)
+        if mode == PretokMode::DeepSeekV3 && is_deepseek_cjk_kana(cp) {
+            let start = i;
+            let mut has_non_lm = is_deepseek_kana_non_lm(cp);
+            i += w;
+            while i < len {
+                let (c2, w2) = decode_utf8_at(bytes, i);
+                if is_deepseek_cjk_kana(c2) {
+                    if is_deepseek_kana_non_lm(c2) {
+                        has_non_lm = true;
+                    }
+                    i += w2;
+                } else {
+                    break;
+                }
+            }
+            if has_non_lm {
+                emit_deepseek_split2_subpieces(&bytes[start..i], on_piece);
+            } else {
+                on_piece(&bytes[start..i]);
+            }
+            continue;
+        }
+
+        // Kimi Branch 1 (`[\p{Han}]+`)
+        if mode == PretokMode::Kimi && is_kimi_han(cp, kind) {
+            let start = i;
+            i += w;
+            while i < len {
+                let (c2, w2) = decode_utf8_at(bytes, i);
+                if is_kimi_han(c2, classify_cp(c2)) {
+                    i += w2;
+                } else {
+                    break;
+                }
+            }
+            on_piece(&bytes[start..i]);
+            continue;
+        }
+
         match kind {
             CpKind::Newline | CpKind::Space => {
                 let start = i;
@@ -1802,17 +1952,17 @@ where
                     let (ncp, nw) = decode_utf8_at(bytes, i + w);
                     let nkind = classify_cp(ncp);
 
-                    if nkind.is_any_letter(mode) {
+                    if is_word_cp_for_mode(ncp, nkind, mode) {
                         i = scan_unicode_word(bytes, i + w, nkind, nw, mode, camel);
                         on_piece(&bytes[start..i]);
                         continue;
                     }
 
-                    if cp == b' ' as u32 && nkind.is_punct_for_mode(mode) {
+                    if cp == b' ' as u32 && is_punct_cp_for_mode(ncp, nkind, mode) {
                         i += 1 + nw;
                         while i < len {
                             let (c2, w2) = decode_utf8_at(bytes, i);
-                            if classify_cp(c2).is_punct_for_mode(mode) {
+                            if is_punct_cp_for_mode(c2, classify_cp(c2), mode) {
                                 i += w2;
                             } else {
                                 break;
@@ -1863,11 +2013,10 @@ where
                 if ws_count >= 2 && i < len {
                     let (ncp, _) = decode_utf8_at(bytes, i);
                     let nk = classify_cp(ncp);
-                    let presplit_eof = (mode == PretokMode::DeepSeekV3
-                        && (nk == CpKind::Digit
-                            || (0x4E00..=0x9FA5).contains(&ncp)
-                            || nk == CpKind::Kana))
-                        || (mode == PretokMode::Kimi && nk == CpKind::Han);
+                    // Only DeepSeek's pre-passes (Split 1 `\p{N}{1,3}` and Split 2 `[一-龥぀-ゟ゠-ヿ]+`)
+                    // turn the following character into a sub-slice EOF before `\s+(?!\S)` runs!
+                    let presplit_eof = mode == PretokMode::DeepSeekV3
+                        && (nk == CpKind::Digit || is_deepseek_cjk_kana(ncp));
                     if !presplit_eof {
                         i = last_ws_start;
                     }
@@ -1881,44 +2030,14 @@ where
                 on_piece(&bytes[start..i]);
             }
 
-            CpKind::Han | CpKind::Kana => {
-                let start = i;
-                if kind.is_any_letter(mode) {
-                    i = scan_unicode_word(bytes, i, kind, w, mode, camel);
-                } else if mode == PretokMode::Kimi {
-                    i += w;
-                    while i < len {
-                        let (c2, w2) = decode_utf8_at(bytes, i);
-                        if classify_cp(c2) == CpKind::Han {
-                            i += w2;
-                        } else {
-                            break;
-                        }
-                    }
-                } else if kind == CpKind::Han && !(0x4E00..=0x9FA5).contains(&cp) {
-                    i = scan_unicode_word(bytes, i, CpKind::LetterNeutral, w, mode, camel);
-                } else {
-                    i += w;
-                    while i < len {
-                        let (c2, w2) = decode_utf8_at(bytes, i);
-                        let k2 = classify_cp(c2);
-                        if k2 == CpKind::Kana || (0x4E00..=0x9FA5).contains(&c2) {
-                            i += w2;
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                on_piece(&bytes[start..i]);
-            }
-
             CpKind::Digit => {
                 let start = i;
                 i += w;
                 for _ in 1..max_dig {
                     if i < len {
                         let (c2, w2) = decode_utf8_at(bytes, i);
-                        if classify_cp(c2) == CpKind::Digit {
+                        let k2 = classify_cp(c2);
+                        if k2 == CpKind::Digit && !(mode == PretokMode::Kimi && is_kimi_han(c2, k2)) {
                             i += w2;
                         } else {
                             break;
@@ -1935,6 +2054,38 @@ where
                     on_piece(&bytes[start..i]);
                     continue;
                 }
+
+                // In `DeepSeekV3`, `\p{C}` (`CpKind::OtherControl` outside `0x3040..=0x30FF`) is NOT matched
+                // by `[\p{P}\p{S}]+`, so contiguous unmatched `\p{C}+` characters form ONE gap piece
+                // (except the final `\p{C}` if immediately followed by a Split-3 word `[\p{L}\p{M}]+`!).
+                if kind == CpKind::OtherControl && mode == PretokMode::DeepSeekV3 {
+                    let mut last_ctrl_start = start;
+                    i += w;
+                    while i < len {
+                        let (c2, w2) = decode_utf8_at(bytes, i);
+                        if !is_deepseek_cjk_kana(c2) && classify_cp(c2) == CpKind::OtherControl {
+                            last_ctrl_start = i;
+                            i += w2;
+                        } else {
+                            break;
+                        }
+                    }
+                    if i < len {
+                        let (ncp, nw) = decode_utf8_at(bytes, i);
+                        let nk = classify_cp(ncp);
+                        if is_word_cp_for_mode(ncp, nk, mode) {
+                            if last_ctrl_start > start {
+                                on_piece(&bytes[start..last_ctrl_start]);
+                            }
+                            i = scan_unicode_word(bytes, i, nk, nw, mode, camel);
+                            on_piece(&bytes[last_ctrl_start..i]);
+                            continue;
+                        }
+                    }
+                    on_piece(&bytes[start..i]);
+                    continue;
+                }
+
                 if i + w < len {
                     let (ncp, nw) = decode_utf8_at(bytes, i + w);
                     let nk = classify_cp(ncp);
@@ -1942,13 +2093,13 @@ where
                         PretokMode::DeepSeekV3 => {
                             if cp < 0x80 && (cp as u8).is_ascii_punctuation() {
                                 ncp < 0x80 && (ncp as u8).is_ascii_alphabetic()
-                            } else if matches!(kind, CpKind::Mark | CpKind::OtherControl) {
-                                nk.is_any_letter(mode)
+                            } else if kind == CpKind::Mark {
+                                is_word_cp_for_mode(ncp, nk, mode)
                             } else {
                                 false
                             }
                         }
-                        _ => nk.is_any_letter(mode),
+                        _ => is_word_cp_for_mode(ncp, nk, mode),
                     };
                     if attaches {
                         if mode == PretokMode::DeepSeekV3 && cp < 0x80 {
@@ -1964,17 +2115,10 @@ where
                     }
                 }
 
-                if kind == CpKind::OtherControl && mode == PretokMode::DeepSeekV3 {
-                    // Isolated non-matching `\p{C}` character in DeepSeekV3 `Split(..., Isolated)`!
-                    on_piece(&bytes[start..i + w]);
-                    i += w;
-                    continue;
-                }
-
                 i += w;
                 while i < len {
                     let (c2, w2) = decode_utf8_at(bytes, i);
-                    if classify_cp(c2).is_punct_for_mode(mode) {
+                    if is_punct_cp_for_mode(c2, classify_cp(c2), mode) {
                         i += w2;
                     } else {
                         break;
@@ -2008,12 +2152,7 @@ fn scan_unicode_word_core(
     while i < len {
         let (c2, w2) = decode_utf8_at(bytes, i);
         let k2 = classify_cp(c2);
-        let is_let = if mode == PretokMode::DeepSeekV3 && k2 == CpKind::Han {
-            !(0x4E00..=0x9FA5).contains(&c2)
-        } else {
-            k2.is_any_letter(mode)
-        };
-        if !is_let {
+        if !is_word_cp_for_mode(c2, k2, mode) {
             break;
         }
         if camel && seen_strict_lower && k2 == CpKind::LetterUpper {
@@ -2044,7 +2183,7 @@ fn scan_unicode_word(
         while i + 1 < len && bytes[i] == b' ' {
             let (ncp, nw) = decode_utf8_at(bytes, i + 1);
             let nk = classify_cp(ncp);
-            if !nk.is_any_letter(mode) {
+            if !is_word_cp_for_mode(ncp, nk, mode) {
                 break;
             }
             let next_starts_upper = nk == CpKind::LetterUpper;

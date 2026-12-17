@@ -66,6 +66,61 @@ func TestNativeGoCGO(t *testing.T) {
 		t.Fatalf("expected 1 special token for <|im_end|>, got %d (%v)", n, err)
 	}
 
+	// 6. Verify v0.9.0 full official added_tokens (DeepSeek-V4 1283, Qwen3-Coder 26, MiMo 32)
+	for _, tok := range []string{"<think>", "</think>", "｜DSML｜", "<dsml:", "</dsml:", "<｜place▁holder▁no▁799｜>"} {
+		if n, err := anytok.CountRawSpecial(tok, "deepseek/deepseek-v4-flash"); err != nil || n != 1 {
+			t.Fatalf("expected 1 token for DeepSeek-V4 special %q, got %d (%v)", tok, n, err)
+		}
+	}
+	for _, tok := range []string{"<think>", "</think>", "<tool_response>", "</tool_response>"} {
+		if n, err := anytok.CountRawSpecial(tok, "qwen/qwen3-coder"); err != nil || n != 1 {
+			t.Fatalf("expected 1 token for Qwen3-Coder special %q, got %d (%v)", tok, n, err)
+		}
+	}
+	for _, tok := range []string{"<think>", "</think>", "<tool_response>", "</tool_response>", "<|audio_pad|>"} {
+		if n, err := anytok.CountRawSpecial(tok, "xiaomi/mimo-v2-pro"); err != nil || n != 1 {
+			t.Fatalf("expected 1 token for MiMo special %q, got %d (%v)", tok, n, err)
+		}
+	}
+
+	// 7. Verify DeepSeek space + rare ideograph, GLM-4.6 vs GLM-5.2 Kana+mark, and BGE-M3 compatibility+combining
+	if n, err := anytok.CountRaw(" \U00022c87", "deepseek/deepseek-v4-flash"); err != nil || n != 4 {
+		t.Fatalf("expected 4 tokens for DeepSeek space+rare ideograph, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRaw("\u061c\u05ff", "deepseek/deepseek-v4-flash"); err != nil || n != 3 {
+		t.Fatalf("expected 3 tokens for DeepSeek U+061C U+05FF, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRaw("\u3057\u309b", "z-ai/glm-4.6"); err != nil || n != 3 {
+		t.Fatalf("expected 3 tokens for GLM-4.6 U+3057 U+309B, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRaw("\u3057\u30a0", "z-ai/glm-4.6"); err != nil || n != 3 {
+		t.Fatalf("expected 3 tokens for GLM-4.6 U+3057 U+30A0, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRaw("\u3057\u309b", "z-ai/glm-5"); err != nil || n != 2 {
+		t.Fatalf("expected 2 tokens for GLM-5 U+3057 U+309B, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRaw("ｶﾞｷﾞｸﾞ", "BAAI/bge-m3"); err != nil || n != 7 {
+		t.Fatalf("expected 7 tokens for BGE-M3 ｶﾞｷﾞｸﾞ, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRaw("ﾊﾟｿｺﾝ", "BAAI/bge-m3"); err != nil || n != 5 {
+		t.Fatalf("expected 5 tokens for BGE-M3 ﾊﾟｿｺﾝ, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRaw("\ufefb\u064b", "BAAI/bge-m3"); err != nil || n != 1 {
+		t.Fatalf("expected 1 token for BGE-M3 U+FEFB U+064B, got %d (%v)", n, err)
+	}
+
+	// 8. Verify IsExactModel honesty metadata for closed proprietary vs open-vocabulary models
+	for _, closed := range []string{"anthropic/claude-sonnet-4.5", "google/gemini-2.5-pro", "amazon/nova-pro-v1", "x-ai/grok-4.7"} {
+		if anytok.IsExactModel(closed) {
+			t.Fatalf("expected IsExactModel(%q) == false for closed proprietary tokenizer", closed)
+		}
+	}
+	for _, open := range []string{"openai/gpt-4o", "deepseek/deepseek-v4-flash", "qwen/qwen3-coder", "google/gemma-3-27b-it", "BAAI/bge-m3"} {
+		if !anytok.IsExactModel(open) {
+			t.Fatalf("expected IsExactModel(%q) == true for open vocabulary tokenizer", open)
+		}
+	}
+
 	n, err := anytok.CountRaw("Bonjour ! Vérification complète de la précision exacte du tokenizer sur tous les modèles.", "inclusionai/ling-3.2-flash")
 	if err != nil {
 		t.Fatalf("CountRaw error: %v", err)

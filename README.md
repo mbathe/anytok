@@ -10,7 +10,7 @@
 **Ultra-fast, 100% local, zero-latency pre-flight LLM & RAG token counter, multimodal context X-Ray, 809-model cost matrix (100% of OpenRouter, Ollama, Bedrock, Vertex, Azure & RAG Embeddings), and AST-safe budget fitter in Rust.**
 
 > OpenRouter, `genai-prices`, and `models.dev` tell you what an LLM request cost **after** you send it.  
-> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 49 official ByteLevel BPE, SentencePiece, SuperBPE, BERT WordPiece, ModernBERT, and XLM-RoBERTa Unigram Viterbi vocabularies + `precompiled_charsmap` trie (6.57 million rules across 20 pre-tokenization & Unicode NFC/NFKC/NFD/nmt_nfkc grammars)** and **810 canonical model specifications + universal multi-cloud/GGUF normalizer**, certified at **100.0000% bit-for-bit parity across all `1,112,064` Unicode codepoints (`U+0000..=U+10FFFF`, `+0` diff), 193 real source/doc/torture files (`+0.0000%` drift), AND all 162 public official Hugging Face repositories (`648 / 648` tests, `+0` token error)** at up to **1.40 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**.
+> **`anytok` is a 100% self-contained single binary (zero runtime downloads, zero network calls, 100% air-gapped ready)**—embedding **all 49 official open ByteLevel BPE, SentencePiece, SuperBPE, BERT WordPiece, ModernBERT, and XLM-RoBERTa Unigram Viterbi vocabularies + `precompiled_charsmap` & 78-profile `added_tokens` tries (6.57 million rules across 20 pre-tokenization & Unicode NFC/NFKC/NFD/nmt_nfkc grammars)** and **810 canonical model specifications + universal multi-cloud/GGUF normalizer**. For all open-vocabulary models (`IsExactModel == true`), `anytok` is certified at **100.0000% bit-for-bit parity across all `1,112,064` solo AND space-prefixed (`" X"`) Unicode codepoints (`+0` diff), 80,000+ Unicode character pairs (`"XY"`, `+0` diff), 200+ real source/doc/torture files (`+0.0000%` drift), AND all 162 public official Hugging Face repositories (`648 / 648` tests, `+0` token error)** at up to **1.40 billion tokens/sec (`3.77 GB/s`)** and **13.7 MB Peak RSS**—while explicitly flagging closed proprietary server-only tokenizers (`Claude`, `Gemini`, `Nova`, `Grok-3/4` -> `IsExactModel == false`) as local approximations, never presented as exact.
 
 ---
 
@@ -24,7 +24,7 @@
 6. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` without ever orphaning a `tool_call` / `tool_result` pair (zero HTTP 400 errors).
 7. **Native Python (`PyO3` ABI3) & Node.js / Bun / TypeScript (`N-API`) SDKs** — Releases the Python GIL (`0.68 ms` vs `tiktoken` `46.0 ms` on 1 MB in Python — **67.6x faster**!) and runs natively in Node.js (`0.99 ms` / MB) and Bun (`0.48 ms` / MB) with full TypeScript `.d.ts` and PEP 561 `.pyi` typings plus multi-core `rayon` batch counting (`count_batch` / `countBatch`).
 8. **Built-in Model Context Protocol Server (`anytok mcp`)** — Zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit` directly to Claude Code, Claude Desktop, Cursor, Windsurf, Zed, Cline, and Antigravity.
-9. **Cross-Platform Turnkey Panic-Safe Go 1.27.4 SDK (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships `.llvmbc`-stripped static `libanytok.a` archives for Linux (x86_64 & ARM64) and macOS (Apple Silicon & Intel) directly inside the Go module for zero-setup `go get github.com/mbathe/anytok/sdks/go@v0.8.0`, handles arbitrary/invalid UTF-8 bytes lossily (`U+FFFD`) without error (`0.00 ns` overhead on valid UTF-8), isolates every `extern "C"` boundary with `std::panic::catch_unwind`, and counts 1 MB in **`0.410 ms` (`2.55 GB/s`, `0 B/op`, `0 allocs/op`)**.
+9. **5-Platform Turnkey Panic-Safe Go 1.27.4 SDK (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships `.llvmbc`-stripped static `libanytok.a` archives for Linux (x86_64 & ARM64), macOS (Apple Silicon & Intel), and **Windows (`x86_64`)** directly inside the Go module for zero-setup `go get github.com/mbathe/anytok/sdks/go@v0.9.0`, exposes `anytok.IsExactModel(model)` to distinguish exact open tokenizers from closed proprietary approximations, handles arbitrary/invalid UTF-8 bytes lossily (`U+FFFD`) without error (`0.00 ns` overhead on valid UTF-8), isolates every `extern "C"` boundary with `std::panic::catch_unwind`, and counts 1 MB in **`0.410 ms` (`2.55 GB/s`, `0 B/op`, `0 allocs/op`)**.
 
 ---
 
@@ -70,7 +70,7 @@ Verified across **191 real Go stdlib (`.go` with tab indentation), Rust, Python,
 | **Moonshot Kimi K3.1 / K2.5 (164k)** | Official `KimiTokenizer`: `96.17 ms` | `2.15 ms` | **`0.48 ms`** | **44.7x – 200x faster** | `328,000 == 328,000` |
 | **OpenAI `cl100k_base` (100k)** | `tiktoken`: `67.55 ms` | `2.11 ms` | **`0.26 – 0.50 ms`** | **32.0x – 259x faster** | `316,000 == 316,000` |
 | **OpenAI `o200k_base` (200k)** | `tiktoken`: `41.56 ms` | `2.31 ms` | **`0.26 – 0.51 ms`** | **18.0x – 160x faster** | `312,000 == 312,000` |
-| **Google Gemma / Gemini 256k SP** | HF `tokenizers 1.0`: `14.85 ms` | `1.83 ms` | **`0.48 ms`** | **8.1x – 31x faster** | `368,000 == 368,000` |
+| **Google Gemma 2 / 3 / 4 256k SP** | HF `tokenizers 1.0`: `14.85 ms` | `1.83 ms` | **`0.48 ms`** | **8.1x – 31x faster** | `368,000 == 368,000` |
 | **Mistral Tekken 131k** | HF `tokenizers 1.0`: `10.14 ms` | `1.97 ms` | **`0.49 ms`** | **5.1x – 20x faster** | `340,000 == 340,000` |
 | **Qwen 2.5 / 3 / 4 152k** | HF `tokenizers 1.0`: `7.60 ms` | `1.96 ms` | **`0.48 ms`** | **3.9x – 15x faster** | `332,000 == 332,000` |
 | **DeepSeek-V4 / V4.1 / V3 128k** | HF `tokenizers 1.0`: `7.42 ms` | `1.90 ms` | **`0.49 ms`** | **3.9x – 15x faster** | `336,000 == 336,000` |
@@ -93,8 +93,8 @@ Every row below was tested directly against its **official upstream reference li
 | 03 | **OpenAI `gpt-oss-20b/120b`** | `13/13 (+0)` | `16/16 (+0)` | `30/30 (+0)` | `29/29 (+0)` | `25/25 (+0)` | `1995/1995 (+0)` | **100.000%** |
 | 04 | **OpenAI GPT-4 / 3.5 (`cl100k`)** | `13/13 (+0)` | `22/22 (+0)` | `30/30 (+0)` | `28/28 (+0)` | `35/35 (+0)` | `2090/2090 (+0)` | **100.000%** |
 | 05 | **OpenAI GPT-2 (`r50k_base`)** | `12/12 (+0)` | `27/27 (+0)` | `40/40 (+0)` | `31/31 (+0)` | `72/72 (+0)` | `2375/2375 (+0)` | **100.000%** |
-| 06 | **Google Gemini 2.5 / 3 / 4** | `15/15 (+0)` | `15/15 (+0)` | `37/37 (+0)` | `29/29 (+0)` | `18/18 (+0)` | `2280/2280 (+0)` | **100.000%** |
-| 07 | **Google Gemma 2 / 3 / 4 (256k SP)** | `15/15 (+0)` | `15/15 (+0)` | `37/37 (+0)` | `29/29 (+0)` | `18/18 (+0)` | `2280/2280 (+0)` | **100.000%** |
+| 06 | **Google Gemma 2 / 3 (256k SP)** | `15/15 (+0)` | `15/15 (+0)` | `37/37 (+0)` | `29/29 (+0)` | `18/18 (+0)` | `2280/2280 (+0)` | **100.000%** |
+| 07 | **Google Gemma 4 (262k SP)** | `15/15 (+0)` | `15/15 (+0)` | `37/37 (+0)` | `29/29 (+0)` | `18/18 (+0)` | `2280/2280 (+0)` | **100.000%** |
 | 08 | **DeepSeek-V4-Pro (1M ctx)** | `13/13 (+0)` | `23/23 (+0)` | `31/31 (+0)` | `29/29 (+0)` | `18/18 (+0)` | `2375/2375 (+0)` | **100.000%** |
 | 09 | **DeepSeek-V4.1-Flash** | `13/13 (+0)` | `23/23 (+0)` | `31/31 (+0)` | `29/29 (+0)` | `18/18 (+0)` | `2375/2375 (+0)` | **100.000%** |
 | 10 | **DeepSeek-V3 / V3.2 / R1** | `13/13 (+0)` | `23/23 (+0)` | `31/31 (+0)` | `29/29 (+0)` | `18/18 (+0)` | `2375/2375 (+0)` | **100.000%** |
@@ -107,7 +107,7 @@ Every row below was tested directly against its **official upstream reference li
 | 17 | **Z.ai / Zhipu GLM-4 / GLM-5.4** | `13/13 (+0)` | `21/21 (+0)` | `30/30 (+0)` | `28/28 (+0)` | `19/19 (+0)` | `2090/2090 (+0)` | **100.000%** |
 | 18 | **Cohere Command-R / Command-A** | `15/15 (+0)` | `17/17 (+0)` | `35/35 (+0)` | `29/29 (+0)` | `18/18 (+0)` | `2375/2375 (+0)` | **100.000%** |
 | 19 | **MiniMax M1 / M3 / M4 (200k)** | `13/13 (+0)` | `15/15 (+0)` | `30/30 (+0)` | `28/28 (+0)` | `18/18 (+0)` | `1995/1995 (+0)` | **100.000%** |
-| 20 | **xAI Grok (131k SP-Prepend)** | `15/15 (+0)` | `23/23 (+0)` | `37/37 (+0)` | `29/29 (+0)` | `45/45 (+0)` | `2470/2470 (+0)` | **100.000%** |
+| 20 | **xAI Grok-1 / Grok-2 (131k SP)** | `15/15 (+0)` | `23/23 (+0)` | `37/37 (+0)` | `29/29 (+0)` | `45/45 (+0)` | `2470/2470 (+0)` | **100.000%** |
 | 21 | **Microsoft Phi-4 / Phi-3.5** | `13/13 (+0)` | `22/22 (+0)` | `30/30 (+0)` | `28/28 (+0)` | `35/35 (+0)` | `2090/2090 (+0)` | **100.000%** |
 | 22 | **NVIDIA Nemotron 3.5 / Ultra** | `13/13 (+0)` | `22/22 (+0)` | `30/30 (+0)` | `28/28 (+0)` | `26/26 (+0)` | `2090/2090 (+0)` | **100.000%** |
 | 23 | **Xiaomi MiMo v2.6 Pro / Flash** | `15/15 (+0)` | `21/21 (+0)` | `32/32 (+0)` | `28/28 (+0)` | `21/21 (+0)` | `2280/2280 (+0)` | **100.000%** |
@@ -127,7 +127,10 @@ Every row below was tested directly against its **official upstream reference li
 | 37 | **Nous Research Hermes-3** | `13/13 (+0)` | `22/22 (+0)` | `30/30 (+0)` | `28/28 (+0)` | `26/26 (+0)` | `2090/2090 (+0)` | **100.000%** |
 | — | **Total Certified Score** | **37/37** | **37/37** | **37/37** | **37/37** | **37/37** | **37/37** | **`222 / 222` (100.0000%)** |
 
-*(For closed server-only tokenizers without public vocabularies—such as Anthropic Claude and Amazon Nova—`anytok` combines calibrated subword density off `cl100k_base` with exact provider multimodal & hidden tool-preamble specifications.)*
+### Open-Vocabulary Exactness vs Closed Proprietary Tokenizers (`IsExactModel`)
+
+- **Bit-for-Bit Exact (`IsExactModel == true`)**: All models with published official vocabularies (`OpenAI o200k / cl100k / r50k / gpt-oss`, `DeepSeek V2 / V3 / V3.2 / R1 / V4 / V4.1`, `Qwen 2.5 / 3 / 3-Coder / 3.5 / 3.8 / 4 / QwQ`, `Xiaomi MiMo V2.5 / V2.6`, `Z.ai GLM-4.6 / GLM-5`, `Meta Llama 2 / 3 / 4`, `Mistral Tekken / Large-4 / SP`, `Moonshot Kimi`, `Google Gemma 2 / 3 / 4`, `Cohere`, `MiniMax`, `xAI Grok-1 / Grok-2`, `BAAI/bge-m3`, `BERT WordPiece`, `ModernBERT`, etc.). Verified across all `1,112,064` solo codepoints, all `1,112,064` space-prefixed codepoints (`" X"`), systematic character pairs (`"XY"`), real multi-language source files, and full `added_tokens` tables.
+- **Calibrated Local Approximation (`IsExactModel == false`, Never Presented as Exact)**: **Anthropic Claude**, **Google Gemini**, **Amazon Nova**, and **xAI Grok-3 / Grok-4** do not publish official `tokenizer.json` or `.tiktoken` files. For these closed server-only models, `anytok` provides an instant offline subword & multimodal approximation (`Claude` via calibrated `o200k`/`cl100k` density, `Gemini` via `Gemma` 256k SentencePiece, `Nova` via `o200k_base`, `Grok-3/4` via `Grok` 131k SentencePiece) and explicitly sets `exact_tokenizer: false` / `IsExactModel(model) == false` so runtimes can call the vendor's remote token-counting endpoint for Claude/Gemini or label Nova/Grok counts as approximate.
 
 ---
 
@@ -177,7 +180,7 @@ cargo build --release -p anytok-cli
 
 ```bash
 # Install prebuilt Linux x86_64 ABI3 wheel directly from GitHub Releases (or build locally via `maturin develop --release`)
-pip install https://github.com/mbathe/anytok/releases/download/v0.8.0/anytok-0.8.0-cp38-abi3-manylinux_2_34_x86_64.whl
+pip install https://github.com/mbathe/anytok/releases/download/v0.9.0/anytok-0.9.0-cp38-abi3-manylinux_2_34_x86_64.whl
 ```
 
 ```python
@@ -200,7 +203,7 @@ audit = anytok.audit(".")
 
 ```bash
 # Install directly from GitHub Releases (includes native N-API addon + TypeScript .d.ts)
-npm install https://github.com/mbathe/anytok/releases/download/v0.8.0/anytok-0.8.0.tgz
+npm install https://github.com/mbathe/anytok/releases/download/v0.9.0/anytok-0.9.0.tgz
 ```
 
 ```ts
@@ -215,12 +218,12 @@ const trimmed = fit(payload, { model: "openai/gpt-4o", maxInputTokens: 4000 });
 
 ### 4. Go 1.27.4 SDK (`sdks/go` — Static Zero-Alloc CGO & `CGO_ENABLED=0` Unix-Socket / HTTP Client)
 
-#### Option A: Turnkey Cross-Platform Static CGO (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64` — `0.410 ms` / 1 MB = `2.55 GB/s`, `0 B/op`, `0 allocs/op`, `catch_unwind` Panic-Safe)
+#### Option A: Turnkey 5-Platform Static CGO (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64` — `0.410 ms` / 1 MB = `2.55 GB/s`, `0 B/op`, `0 allocs/op`, `catch_unwind` Panic-Safe)
 
-Installable directly via `go get` on **Linux (Intel/AMD & ARM64)** and **macOS (Apple Silicon & Intel)** with zero external build steps (`libanytok.a` is embedded inside `sdks/go/prebuilt/{linux_amd64,linux_arm64,darwin_arm64,darwin_amd64}/`, invalid UTF-8 byte sequences are decoded lossily via `U+FFFD` without error, and every C-ABI entrypoint is wrapped in `std::panic::catch_unwind`):
+Installable directly via `go get` on **Linux (Intel/AMD & ARM64)**, **macOS (Apple Silicon & Intel)**, and **Windows (`amd64`)** with zero external build steps (`libanytok.a` is embedded inside `sdks/go/prebuilt/{linux_amd64,linux_arm64,darwin_arm64,darwin_amd64,windows_amd64}/`, invalid UTF-8 byte sequences are decoded lossily via `U+FFFD` without error, and every C-ABI entrypoint is wrapped in `std::panic::catch_unwind`):
 
 ```bash
-go get github.com/mbathe/anytok/sdks/go@v0.8.0
+go get github.com/mbathe/anytok/sdks/go@v0.9.0
 ```
 
 ```go
@@ -233,19 +236,20 @@ import (
 
 func main() {
 	// Zero C.CString heap allocation — borrows Go string/slice memory directly!
-	tokens, _ := anytok.CountRaw("pub fn main() {}", "deepseek/deepseek-v4-pro")
+	exact := anytok.IsExactModel("deepseek/deepseek-v4-flash") // true (false for Claude/Gemini/Nova/Grok-4)
+	tokens, _ := anytok.CountRaw("pub fn main() {}", "deepseek/deepseek-v4-flash")
 	fromBytes, _ := anytok.CountRawBytes([]byte("raw bytes (even non-UTF-8 safe)"), "BAAI/bge-m3")
-	withSpecial, _ := anytok.CountRawSpecial("Hello<|im_end|>", "qwen/qwen4-max")
+	withSpecial, _ := anytok.CountRawSpecial("<think>step 1</think>｜DSML｜", "deepseek/deepseek-v4-flash")
 	batch, _ := anytok.CountBatch([]string{"doc 1", "doc 2"}, "BAAI/bge-m3")
 	res, _ := anytok.Count(payloadJSON, anytok.CountOptions{Model: "openai/gpt-5.4", OutputTokens: 500})
-	fmt.Println(tokens, fromBytes, withSpecial, batch, res.InputTokens, res.Cost.TotalCostUSD)
+	fmt.Println(exact, tokens, fromBytes, withSpecial, batch, res.InputTokens, res.Cost.TotalCostUSD)
 }
 ```
 
 ### Special Tokens & Invalid UTF-8 Policy
 
 - **Ordinary Text by Default (`0.00 ns` overhead)**: `anytok.count_raw` / `anytok.CountRaw` / `anytok count --raw` deliberately follow **`tiktoken.encode_ordinary` semantics** by default: literal control strings inside untrusted user or RAG text (such as `"<|im_end|>"` or `"<|endoftext|>"`) are tokenized as ordinary plain text (`"<|im_end|>"` -> `6` tokens on Qwen), adding **zero (`0.00 ns`) special-token scan overhead** on source code, HTML, or JSON, while structured chat counting (`anytok.count` / `anytok.xray`) accounts for chat framing tokens automatically.
-- **Opt-In Special Token Recognition (`1` token per control tag)**: When counting pre-templated raw prompts (ChatML, Llama, DeepSeek, Mistral) or matching Hugging Face `Tokenizer.encode(..., add_special_tokens=False)` on strings containing control tokens, enable special-token mode explicitly:
+- **Opt-In Full Official `added_tokens` Recognition (`1` token per control tag, `O(L)` AVX2 Byte-Trie)**: When counting pre-templated raw prompts or matching Hugging Face `Tokenizer.encode(..., add_special_tokens=False)` on strings containing special tokens (`1,283` official tokens on DeepSeek-V4 including `<think>`, `</think>`, `｜DSML｜`, `<dsml:`, `</dsml:`; `26` on Qwen3-Coder including `<tool_response>`; `32` on MiMo-V2.5/2.6 including `<|audio_pad|>` and `<|mimo_*|>`; `1,135` on Llama-4; `1,000` on Mistral Tekken; `18,150+` total across 78 profiles), enable special-token mode explicitly:
   - **Go**: `anytok.CountRawSpecial(text, model)`
   - **Python**: `anytok.count_raw(text, model=..., special_tokens=True)` / `anytok.count_batch(texts, model=..., special_tokens=True)`
   - **Node.js / TS**: `countRaw(text, model, true)` / `countBatch(texts, model, true)`

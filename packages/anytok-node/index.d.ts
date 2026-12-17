@@ -33,6 +33,7 @@ export interface CountResult {
   context_used_pct: number;
   cost: CostEstimate;
   status: string;
+  exact_tokenizer: boolean;
 }
 
 export interface AuditFileEntry {
@@ -52,6 +53,7 @@ export interface AuditReport {
 }
 
 export declare function version(): string;
+export declare function isExactModel(model?: string): boolean;
 export declare function countRaw(text: string, model?: string, specialTokens?: boolean): number;
 export declare function countBatch(
   texts: string[],

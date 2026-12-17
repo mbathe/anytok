@@ -4,8 +4,9 @@ use std::path::Path;
 
 use anytok_core::{
     CostOptions, FitOptions, NormalizedPayload, audit_directory,
-    bpe::{count_text_tokens, count_text_tokens_with_special, preload_all_exact_tables},
-    compare, count, fit_json_payload, global_registry, version as core_version, xray,
+    bpe::{count_model_tokens_with_special, count_text_tokens, preload_all_exact_tables},
+    compare, count, fit_json_payload, global_registry, is_exact_model as core_is_exact_model,
+    version as core_version, xray,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -112,9 +113,10 @@ fn count_raw(py: Python<'_>, text: &str, model: &str, special_tokens: bool) -> P
         .resolve(model)
         .ok_or_else(|| PyValueError::new_err(format!("Unknown model '{model}'")))?;
     let fam = spec.tokenizer;
+    let can_id = spec.id.as_str();
     Ok(py.allow_threads(|| {
         if special_tokens {
-            count_text_tokens_with_special(text, fam)
+            count_model_tokens_with_special(text, model, can_id, fam)
         } else {
             count_text_tokens(text, fam)
         }
@@ -134,11 +136,12 @@ fn count_batch(
         .resolve(model)
         .ok_or_else(|| PyValueError::new_err(format!("Unknown model '{model}'")))?;
     let fam = spec.tokenizer;
+    let can_id = spec.id.as_str();
     Ok(py.allow_threads(|| {
         if special_tokens {
             texts
                 .par_iter()
-                .map(|t| count_text_tokens_with_special(t, fam))
+                .map(|t| count_model_tokens_with_special(t, model, can_id, fam))
                 .collect()
         } else {
             texts
@@ -147,6 +150,15 @@ fn count_batch(
                 .collect()
         }
     }))
+}
+
+/// Returns `True` if `model` uses an embedded official open vocabulary (`100%` exact),
+/// or `False` for closed proprietary server-only tokenizers (`Claude`, `Gemini`, `Nova`, `Grok-3/4`).
+#[pyfunction]
+#[pyo3(signature = (model="openai/gpt-4o"))]
+fn is_exact_model(model: &str) -> PyResult<bool> {
+    core_is_exact_model(model)
+        .ok_or_else(|| PyValueError::new_err(format!("Unknown model '{model}'")))
 }
 
 /// Pre-flight multimodal & chat token count + cost estimation (accepts `dict` or JSON/plain `str`).
@@ -295,6 +307,7 @@ fn _anytok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(count_raw, m)?)?;
     m.add_function(wrap_pyfunction!(count_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(is_exact_model, m)?)?;
     m.add_function(wrap_pyfunction!(py_count, m)?)?;
     m.add_function(wrap_pyfunction!(py_xray, m)?)?;
     m.add_function(wrap_pyfunction!(py_compare, m)?)?;

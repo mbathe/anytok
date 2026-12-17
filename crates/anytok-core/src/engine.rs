@@ -24,6 +24,7 @@ pub struct CountResult {
     pub cacheable_prefix_tokens: usize,
     pub cost: CostEstimate,
     pub verified_accuracy: f64,
+    pub exact_tokenizer: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -101,6 +102,7 @@ pub struct ModelComparisonRow {
     pub cached_cost_usd: f64,
     pub status: CompatibilityStatus,
     pub verified_accuracy: f64,
+    pub exact_tokenizer: bool,
 }
 
 // ============================================================================
@@ -478,6 +480,7 @@ pub fn xray_with_registry(
         cacheable_prefix_tokens,
         cost,
         verified_accuracy: spec.verified_accuracy,
+        exact_tokenizer: spec.is_exact_tokenizer(),
     };
 
     Ok(XrayReport {
@@ -587,6 +590,7 @@ pub fn compare(
                 cached_cost_usd: cached_est.total_cost_usd,
                 status,
                 verified_accuracy: spec.verified_accuracy,
+                exact_tokenizer: spec.is_exact_tokenizer(),
             })
         })
         .collect();

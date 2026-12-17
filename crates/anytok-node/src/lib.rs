@@ -4,9 +4,9 @@ use std::path::Path;
 
 use anytok_core::{
     CostOptions, FitOptions, NormalizedPayload, audit_directory,
-    bpe::{count_text_tokens, count_text_tokens_with_special, preload_all_exact_tables},
+    bpe::{count_model_tokens_with_special, count_text_tokens, preload_all_exact_tables},
     compare as core_compare, count as core_count, fit_json_payload, global_registry,
-    version as core_version, xray as core_xray,
+    is_exact_model as core_is_exact_model, version as core_version, xray as core_xray,
 };
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -71,7 +71,7 @@ pub fn count_raw(text: String, model: Option<String>, special_tokens: Option<boo
         .resolve(mid)
         .ok_or_else(|| Error::from_reason(format!("Unknown model '{mid}'")))?;
     let n = if special_tokens.unwrap_or(false) {
-        count_text_tokens_with_special(&text, spec.tokenizer)
+        count_model_tokens_with_special(&text, mid, &spec.id, spec.tokenizer)
     } else {
         count_text_tokens(&text, spec.tokenizer)
     };
@@ -90,10 +90,11 @@ pub fn count_batch(
         .resolve(mid)
         .ok_or_else(|| Error::from_reason(format!("Unknown model '{mid}'")))?;
     let fam = spec.tokenizer;
+    let can_id = spec.id.as_str();
     if special_tokens.unwrap_or(false) {
         Ok(texts
             .par_iter()
-            .map(|t| count_text_tokens_with_special(t, fam) as u32)
+            .map(|t| count_model_tokens_with_special(t, mid, can_id, fam) as u32)
             .collect())
     } else {
         Ok(texts
@@ -101,6 +102,14 @@ pub fn count_batch(
             .map(|t| count_text_tokens(t, fam) as u32)
             .collect())
     }
+}
+
+/// Returns `true` if `model` uses an embedded official open vocabulary (`100%` exact),
+/// or `false` for closed proprietary server-only tokenizers (`Claude`, `Gemini`, `Nova`, `Grok-3/4`).
+#[napi]
+pub fn is_exact_model(model: Option<String>) -> Result<bool> {
+    let mid = model.as_deref().unwrap_or("openai/gpt-4o");
+    core_is_exact_model(mid).ok_or_else(|| Error::from_reason(format!("Unknown model '{mid}'")))
 }
 
 /// Pre-flight multimodal & chat token count + USD cost estimation (accepts JS Object or JSON/plain string).

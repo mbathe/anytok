@@ -10,10 +10,13 @@ package anytok
 #cgo linux,arm64 LDFLAGS: ${SRCDIR}/prebuilt/linux_arm64/libanytok.a -lm -ldl -lpthread
 #cgo darwin,arm64 LDFLAGS: ${SRCDIR}/prebuilt/darwin_arm64/libanytok.a -lm -ldl -lpthread
 #cgo darwin,amd64 LDFLAGS: ${SRCDIR}/prebuilt/darwin_amd64/libanytok.a -lm -ldl -lpthread
-#cgo windows LDFLAGS: -lanytok
+#cgo windows,amd64 LDFLAGS: ${SRCDIR}/prebuilt/windows_amd64/libanytok.a -lws2_32 -luserenv -lbcrypt -lntdll
+#cgo windows,!amd64 LDFLAGS: -lanytok
 
 #cgo nocallback anytok_version
 #cgo nocallback anytok_sync
+#cgo noescape anytok_is_exact_model
+#cgo nocallback anytok_is_exact_model
 #cgo nocallback anytok_test_simulate_panic
 #cgo noescape anytok_count_raw_slice
 #cgo nocallback anytok_count_raw_slice
@@ -62,6 +65,7 @@ type CountResult struct {
 	ContextUsedPct float64      `json:"context_used_pct"`
 	Cost           CostEstimate `json:"cost"`
 	Status         string       `json:"status"`
+	ExactTokenizer bool         `json:"exact_tokenizer"`
 }
 
 type AuditFileEntry struct {
@@ -150,6 +154,20 @@ func Version() string {
 // Sync pre-warms all 49 embedded official vocabularies into zero-copy POSIX mmap tables.
 func Sync() {
 	C.anytok_sync()
+}
+
+// IsExactModel returns true when anytok embeds the official open vocabulary and exact pre-tokenizer
+// for model (e.g. OpenAI, DeepSeek, Qwen, MiMo, GLM, Llama, Mistral, Kimi, Gemma, BGE-M3), and false
+// for closed proprietary server-only tokenizers (Anthropic Claude, Google Gemini, Amazon Nova, xAI Grok-3/4)
+// or unknown model IDs. Runtimes can use IsExactModel to route closed models to vendor APIs or flag counts as approximate.
+func IsExactModel(model string) bool {
+	if model == "" {
+		model = "openai/gpt-4o"
+	}
+	mPtr, mLen := strPtrLen(model)
+	rc := int32(C.anytok_is_exact_model(mPtr, mLen))
+	runtime.KeepAlive(model)
+	return rc == 1
 }
 
 // CountRaw counts exact tokens in raw text on any of the 810 registered models

@@ -11,8 +11,8 @@ pub mod specs;
 
 pub use audit::{AuditFileEntry, AuditReport, audit_directory};
 pub use bpe::{
-    FlatRankTable, TokenizerFamily, count_text_tokens, count_text_tokens_with_special,
-    global_bpe_table,
+    FlatRankTable, TokenizerFamily, count_model_tokens_with_special, count_text_tokens,
+    count_text_tokens_with_special, global_bpe_table,
 };
 pub use engine::{
     AttachmentXrayEntry, CompatibilityStatus, CountResult, FitOptions, FitReport,
@@ -29,6 +29,7 @@ pub use payload::{
 };
 pub use specs::{
     CostEstimate, CostOptions, ModelRegistry, ModelSpec, PricingSpec, global_registry,
+    is_exact_model,
 };
 
 pub fn version() -> &'static str {

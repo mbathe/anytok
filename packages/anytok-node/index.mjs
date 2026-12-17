@@ -4,6 +4,7 @@ const native = require("./index.js");
 
 export const {
   version,
+  isExactModel,
   countRaw,
   countBatch,
   count,

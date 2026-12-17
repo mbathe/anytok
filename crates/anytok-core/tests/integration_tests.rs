@@ -364,4 +364,137 @@ fn test_real_file_tabs_spaces_nfkc_and_chunk_boundaries() {
         count_text_tokens_with_special("Hello<|im_end|>", TokenizerFamily::QwenBpe),
         2
     );
+
+    // 7. v0.9.0 Deep Fuzzing Parity:
+    // - DeepSeek space + rare CJK ideographs (`" \U00022c87"` -> 4, all 70,476 ideographs outside 4E00..9FA5) & `\u061c\u05ff` -> 3
+    assert_eq!(
+        count_text_tokens(" \u{22c87}", TokenizerFamily::DeepSeekBpe),
+        4
+    );
+    assert_eq!(
+        count_text_tokens(" \u{f900}", TokenizerFamily::DeepSeekBpe),
+        3
+    );
+    assert_eq!(
+        count_text_tokens("\u{061c}\u{05ff}", TokenizerFamily::DeepSeekBpe),
+        3
+    );
+
+    // - GLM-4.6 vs GLM-5.2 Kana + ModifierSymbol/DashPunctuation (`\u3057\u309b`, `\u3057\u30a0`)
+    assert_eq!(
+        count_text_tokens("\u{3057}\u{309b}", TokenizerFamily::Glm4Bpe),
+        3
+    );
+    assert_eq!(
+        count_text_tokens("\u{3057}\u{30a0}", TokenizerFamily::Glm4Bpe),
+        3
+    );
+    assert_eq!(
+        count_text_tokens("\u{3057}\u{309b}", TokenizerFamily::GlmBpe),
+        2
+    );
+    assert_eq!(
+        count_text_tokens("\u{3057}\u{30a0}", TokenizerFamily::GlmBpe),
+        3
+    );
+
+    // - BGE-M3 `spm_precompiled` grapheme `< 6`-byte first-prefix rule (`"ｶﾞｷﾞｸﾞ"` -> 7, `"ﾊﾟｿｺﾝ"` -> 5, `"\ufefb\u064b"` -> 1, `"ʳ́"` -> 1, `"Ｇ́"` -> 1)
+    assert_eq!(count_text_tokens("ｶﾞｷﾞｸﾞ", TokenizerFamily::XlmrUnigram), 7);
+    assert_eq!(count_text_tokens("ﾊﾟｿｺﾝ", TokenizerFamily::XlmrUnigram), 5);
+    assert_eq!(
+        count_text_tokens("\u{fefb}\u{064b}", TokenizerFamily::XlmrUnigram),
+        1
+    );
+    assert_eq!(
+        count_text_tokens("\u{02b3}\u{0301}", TokenizerFamily::XlmrUnigram),
+        1
+    );
+    assert_eq!(
+        count_text_tokens("\u{ff27}\u{0301}", TokenizerFamily::XlmrUnigram),
+        1
+    );
+    assert_eq!(
+        count_text_tokens("\u{ff76}\u{05c8}", TokenizerFamily::XlmrUnigram),
+        3
+    );
+
+    // - Character-pair edge cases discovered by 9.6M pair sweep (`"\x00\x00"`, DeepSeek `"フ゛"` / `"フ゠"`)
+    assert_eq!(count_text_tokens("\0\0", TokenizerFamily::O200kBase), 1);
+    assert_eq!(count_text_tokens("\0\0", TokenizerFamily::Glm4Bpe), 1);
+    assert_eq!(count_text_tokens("\0\0", TokenizerFamily::GlmBpe), 1);
+    assert_eq!(
+        count_text_tokens("\u{30d5}\u{309b}", TokenizerFamily::DeepSeekBpe),
+        3
+    );
+    assert_eq!(
+        count_text_tokens("\u{30d5}\u{30a0}", TokenizerFamily::DeepSeekBpe),
+        3
+    );
+    assert_eq!(
+        count_text_tokens("\u{30d5}\u{3099}", TokenizerFamily::DeepSeekBpe),
+        2
+    );
+
+    // - Full `added_tokens` Byte-Trie (`DeepSeek-V4` 1,283 tokens, `Qwen3-Coder` 26 tokens, `MiMo` 32 tokens)
+    use anytok_core::{count_model_tokens_with_special, is_exact_model};
+    for tok in [
+        "<think>",
+        "</think>",
+        "｜DSML｜",
+        "<dsml:",
+        "</dsml:",
+        "<｜place▁holder▁no▁799｜>",
+        "<|place_holder_mm_span_0435|>",
+    ] {
+        assert_eq!(
+            count_model_tokens_with_special(
+                tok,
+                "deepseek/deepseek-v4-flash",
+                "deepseek/deepseek-v4.1-flash",
+                TokenizerFamily::DeepSeekBpe
+            ),
+            1,
+            "DeepSeek V4 added_token failed: {tok}"
+        );
+    }
+    for tok in ["<think>", "</think>", "<tool_response>", "</tool_response>"] {
+        assert_eq!(
+            count_model_tokens_with_special(
+                tok,
+                "qwen/qwen3-coder",
+                "qwen/qwen3-coder",
+                TokenizerFamily::QwenBpe
+            ),
+            1,
+            "Qwen3-Coder added_token failed: {tok}"
+        );
+    }
+    for tok in [
+        "<think>",
+        "</think>",
+        "<tool_response>",
+        "</tool_response>",
+        "<|audio_pad|>",
+    ] {
+        assert_eq!(
+            count_model_tokens_with_special(
+                tok,
+                "xiaomi/mimo-v2.5",
+                "xiaomi/mimo-v2.5",
+                TokenizerFamily::QwenBpe
+            ),
+            1,
+            "MiMo added_token failed: {tok}"
+        );
+    }
+
+    // - Exactness metadata (`is_exact_model`: false for Claude, Gemini, Nova, Grok-3/4; true for open vocabs)
+    assert_eq!(is_exact_model("anthropic/claude-sonnet-4.5"), Some(false));
+    assert_eq!(is_exact_model("google/gemini-2.5-pro"), Some(false));
+    assert_eq!(is_exact_model("amazon/nova-pro-v1"), Some(false));
+    assert_eq!(is_exact_model("x-ai/grok-4.7"), Some(false));
+    assert_eq!(is_exact_model("google/gemma-3-27b-it"), Some(true));
+    assert_eq!(is_exact_model("deepseek/deepseek-v4-flash"), Some(true));
+    assert_eq!(is_exact_model("qwen/qwen3-coder"), Some(true));
+    assert_eq!(is_exact_model("BAAI/bge-m3"), Some(true));
 }

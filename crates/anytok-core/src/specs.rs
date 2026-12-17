@@ -100,6 +100,30 @@ pub struct CostEstimate {
 }
 
 impl ModelSpec {
+    /// Returns `true` when `anytok` embeds the model's official open vocabulary and pre-tokenizer rules
+    /// (`100%` bit-for-bit token parity), and `false` for closed proprietary server-only tokenizers
+    /// (`Anthropic Claude`, `Google Gemini`, `Amazon Nova`, and `xAI Grok-3/4`) where the vendor does not
+    /// publish a `tokenizer.json` / `.tiktoken` file and `anytok` provides a calibrated local approximation.
+    pub fn is_exact_tokenizer(&self) -> bool {
+        if self.tokenizer == TokenizerFamily::ClaudeBpe {
+            return false;
+        }
+        let id_low = self.id.to_ascii_lowercase();
+        if id_low.contains("gemini") {
+            return false;
+        }
+        if id_low.starts_with("amazon/nova") || id_low.contains("/nova-") {
+            return false;
+        }
+        if (self.provider.eq_ignore_ascii_case("x-ai") || id_low.contains("grok"))
+            && !id_low.contains("grok-1")
+            && !id_low.contains("grok-2")
+        {
+            return false;
+        }
+        true
+    }
+
     pub fn estimate_cost(&self, total_input_tokens: usize, opts: CostOptions) -> CostEstimate {
         let p = &self.pricing;
         let tier2_triggered = p
@@ -350,12 +374,35 @@ impl ModelRegistry {
     pub fn all_models(&self) -> &[ModelSpec] {
         &self.models
     }
+
+    /// Returns `Some(true)` if `model_name` resolves to an open-vocabulary model with bit-for-bit exact
+    /// local tokenization, `Some(false)` if it resolves to a closed proprietary tokenizer (`Claude`,
+    /// `Gemini`, `Nova`, `Grok-3/4`), or `None` if `model_name` cannot be resolved.
+    pub fn is_exact_model(&self, model_name: &str) -> Option<bool> {
+        let spec = self.resolve(model_name)?;
+        let raw_low = model_name.trim().to_ascii_lowercase();
+        if raw_low.contains("grok-1") || raw_low.contains("grok-2") {
+            return Some(true);
+        }
+        if raw_low.contains("claude")
+            || raw_low.contains("gemini")
+            || raw_low.contains("nova-")
+            || raw_low.starts_with("nova")
+        {
+            return Some(false);
+        }
+        Some(spec.is_exact_tokenizer())
+    }
 }
 
 static GLOBAL_REGISTRY: OnceLock<ModelRegistry> = OnceLock::new();
 
 pub fn global_registry() -> &'static ModelRegistry {
     GLOBAL_REGISTRY.get_or_init(ModelRegistry::embedded)
+}
+
+pub fn is_exact_model(model_name: &str) -> Option<bool> {
+    global_registry().is_exact_model(model_name)
 }
 
 fn normalize_cloud_model_id(raw: &str) -> String {

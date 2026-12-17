@@ -4,6 +4,8 @@
 *.anytokbpe
 *.node
 *.whl
+python/anytok/*.so
+python/anytok/*.pyd
 __pycache__/
 *.pyc
 node_modules/
