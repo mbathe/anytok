@@ -34,6 +34,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
@@ -153,28 +154,29 @@ func main() {
 		}
 		fmt.Printf("%.4f\n", float64(el.Nanoseconds())/float64(n)/1000.0)
 	} else {
-		perG := n / goroutines
-		total := perG * goroutines
+		var next atomic.Int64
 		var wg sync.WaitGroup
 		t0 := time.Now()
 		for g := 0; g < goroutines; g++ {
-			start := g * perG
-			end := start + perG
 			wg.Add(1)
-			go func(sub []string) {
+			go func() {
 				defer wg.Done()
 				local := 0
-				for _, s := range sub {
-					local += countRaw(s, model)
+				for {
+					i := int(next.Add(1)) - 1
+					if i >= n {
+						break
+					}
+					local += countRaw(chunks[i], model)
 				}
-				if local == 0 {
-					panic("zero")
+				if local < 0 {
+					panic("negative")
 				}
-			}(chunks[start:end])
+			}()
 		}
 		wg.Wait()
 		el := time.Since(t0)
-		fmt.Printf("%.4f\n", float64(el.Nanoseconds())/float64(total)/1000.0)
+		fmt.Printf("%.4f\n", float64(el.Nanoseconds())/float64(n)/1000.0)
 	}
 }
 '''
@@ -182,7 +184,13 @@ func main() {
 
 def build_non_overlapping_chunks(chunk_bytes: int, max_chunks: int):
     chunks = []
+    gomodcache = ""
+    try:
+        gomodcache = subprocess.check_output(["go", "env", "GOMODCACHE"], text=True).strip()
+    except Exception:
+        pass
     search_roots = [
+        gomodcache,
         "/usr/lib/go-1.22/src",
         "/usr/lib/go/src",
         "/usr/include",
@@ -237,8 +245,8 @@ def main():
         print(f"ERROR: missing current {cur_lib}", file=sys.stderr)
         sys.exit(1)
 
-    c2k = build_non_overlapping_chunks(2048, 3200)
-    c20k = build_non_overlapping_chunks(20480, 1280)
+    c2k = build_non_overlapping_chunks(2048, 12000)
+    c20k = build_non_overlapping_chunks(20480, 1600)
     if len(c2k) < 320 or len(c20k) < 160:
         print(f"ERROR: insufficient real files for disjoint corpus (2KB={len(c2k)}, 20KB={len(c20k)})", file=sys.stderr)
         sys.exit(1)

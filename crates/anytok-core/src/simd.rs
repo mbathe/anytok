@@ -1671,9 +1671,267 @@ fn is_hf_punc_char(cp: u32) -> bool {
     }
 }
 
-/// Lookup-table driven Pure-ASCII Pre-Tokenizer (`0` UTF-8 checks, `0` heap allocations!).
+/// Const-specialized Pure-ASCII Pre-Tokenizer (`0` UTF-8 checks, `0` heap allocations, `0` runtime mode branches!).
 #[inline]
 fn pretokenize_ascii_fast<F>(bytes: &[u8], mode: PretokMode, on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    match mode {
+        PretokMode::OpenAiO200k => {
+            pretokenize_ascii_fast_const::<{ PretokMode::OpenAiO200k as u8 }, F>(bytes, on_piece)
+        }
+        PretokMode::Cl100kLlama3 => {
+            pretokenize_ascii_fast_const::<{ PretokMode::Cl100kLlama3 as u8 }, F>(bytes, on_piece)
+        }
+        PretokMode::Qwen => {
+            pretokenize_ascii_fast_const::<{ PretokMode::Qwen as u8 }, F>(bytes, on_piece)
+        }
+        PretokMode::Qwen35 => {
+            pretokenize_ascii_fast_const::<{ PretokMode::Qwen35 as u8 }, F>(bytes, on_piece)
+        }
+        PretokMode::DeepSeekV3 => {
+            pretokenize_ascii_fast_const::<{ PretokMode::DeepSeekV3 as u8 }, F>(bytes, on_piece)
+        }
+        PretokMode::MistralTekken => {
+            pretokenize_ascii_fast_const::<{ PretokMode::MistralTekken as u8 }, F>(bytes, on_piece)
+        }
+        PretokMode::Kimi => {
+            pretokenize_ascii_fast_const::<{ PretokMode::Kimi as u8 }, F>(bytes, on_piece)
+        }
+        PretokMode::OpenAiO200kNoSlash => pretokenize_ascii_fast_const::<
+            { PretokMode::OpenAiO200kNoSlash as u8 },
+            F,
+        >(bytes, on_piece),
+        PretokMode::SuperBpeO200k => {
+            pretokenize_ascii_fast_const::<{ PretokMode::SuperBpeO200k as u8 }, F>(bytes, on_piece)
+        }
+        _ => pretokenize_ascii_fast_fallback(bytes, mode, on_piece),
+    }
+}
+
+#[inline(always)]
+const fn is_ascii_alpha_fast(b: u8) -> bool {
+    ((b | 0x20).wrapping_sub(b'a')) < 26
+}
+
+#[inline(always)]
+const fn is_ascii_ws_fast(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C)
+}
+
+#[inline(always)]
+fn pretokenize_ascii_fast_const<const MODE_U8: u8, F>(bytes: &[u8], on_piece: &mut F)
+where
+    F: FnMut(&[u8]),
+{
+    const {
+        assert!(MODE_U8 <= 19);
+    }
+    let mode = PretokMode::from_u8(MODE_U8);
+    let max_dig = mode.max_digits();
+    let camel = mode.splits_camelcase();
+    let leading_contr = mode.has_leading_contractions();
+    let trailing_contr = mode.has_trailing_contractions();
+    let slash = mode.punct_absorbs_slash();
+    let is_deepseek = MODE_U8 == (PretokMode::DeepSeekV3 as u8);
+    let is_super_bpe = MODE_U8 == (PretokMode::SuperBpeO200k as u8);
+
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+
+    while i < len {
+        let b = unsafe { *ptr.add(i) };
+
+        // 1. Standalone Leading Contractions (`(?i:'s|'t|'re|'ve|'m|'ll|'d)|...` in cl100k, Qwen, GLM, MiMo, Llama3)
+        if leading_contr && b == b'\'' && i + 1 < len {
+            if let Some(clen) = match_ascii_contraction(bytes, i) {
+                on_piece(unsafe { bytes.get_unchecked(i..i + clen) });
+                i += clen;
+                continue;
+            }
+        }
+
+        // 2. Unified Whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`, `0x0B`, `0x0C`)
+        if is_ascii_ws_fast(b) {
+            let start = i;
+            if matches!(b, b' ' | b'\t' | 0x0B | 0x0C) && i + 1 < len {
+                let nb = unsafe { *ptr.add(i + 1) };
+                if is_ascii_alpha_fast(nb) {
+                    i = scan_ascii_word_const::<MODE_U8>(bytes, i + 1, camel, trailing_contr);
+                    on_piece(unsafe { bytes.get_unchecked(start..i) });
+                    continue;
+                }
+                if b == b' ' && is_ascii_punct_const::<MODE_U8>(nb) {
+                    i += 2;
+                    while i < len && is_ascii_punct_const::<MODE_U8>(unsafe { *ptr.add(i) }) {
+                        i += 1;
+                    }
+                    if !is_super_bpe {
+                        while i < len {
+                            let cb = unsafe { *ptr.add(i) };
+                            if cb == b'\r' || cb == b'\n' || (slash && cb == b'/') {
+                                i += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    on_piece(unsafe { bytes.get_unchecked(start..i) });
+                    continue;
+                }
+            }
+
+            let mut last_nl_end: Option<usize> = if b == b'\r' || b == b'\n' {
+                Some(i + 1)
+            } else {
+                None
+            };
+            i += 1;
+            while i < len {
+                let cb = unsafe { *ptr.add(i) };
+                if is_ascii_ws_fast(cb) {
+                    if cb == b'\r' || cb == b'\n' {
+                        last_nl_end = Some(i + 1);
+                    }
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+
+            if let Some(nl_end) = last_nl_end {
+                on_piece(unsafe { bytes.get_unchecked(start..nl_end) });
+                i = nl_end;
+                continue;
+            }
+
+            let presplit_eof =
+                is_deepseek && i < len && (unsafe { *ptr.add(i) }).is_ascii_digit();
+            if (i - start) >= 2 && i < len && !presplit_eof {
+                i -= 1;
+            }
+            on_piece(unsafe { bytes.get_unchecked(start..i) });
+            continue;
+        }
+
+        // 3. ASCII Word
+        if is_ascii_alpha_fast(b) {
+            let start = i;
+            i = scan_ascii_word_const::<MODE_U8>(bytes, i, camel, trailing_contr);
+            on_piece(unsafe { bytes.get_unchecked(start..i) });
+            continue;
+        }
+
+        // 4. ASCII Digits (`1` or `1..=3`)
+        if b.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            if max_dig == 3 && i < len && (unsafe { *ptr.add(i) }).is_ascii_digit() {
+                i += 1;
+                if i < len && (unsafe { *ptr.add(i) }).is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            on_piece(unsafe { bytes.get_unchecked(start..i) });
+            continue;
+        }
+
+        // 5. ASCII Punctuation / Symbols / Control: `[punct][alpha]+` OR `[punct]+[\r\n/]*`
+        let start = i;
+        if i + 1 < len && is_ascii_alpha_fast(unsafe { *ptr.add(i + 1) }) {
+            i = scan_ascii_word_const::<MODE_U8>(bytes, i + 1, camel, trailing_contr);
+            on_piece(unsafe { bytes.get_unchecked(start..i) });
+            continue;
+        }
+
+        i += 1;
+        while i < len && is_ascii_punct_const::<MODE_U8>(unsafe { *ptr.add(i) }) {
+            i += 1;
+        }
+        if !is_super_bpe && is_ascii_punct_const::<MODE_U8>(b) {
+            while i < len {
+                let cb = unsafe { *ptr.add(i) };
+                if cb == b'\r' || cb == b'\n' || (slash && cb == b'/') {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        on_piece(unsafe { bytes.get_unchecked(start..i) });
+    }
+}
+
+#[inline(always)]
+fn scan_ascii_word_const<const MODE_U8: u8>(
+    bytes: &[u8],
+    pos: usize,
+    camel: bool,
+    o200k_trailing_contr: bool,
+) -> usize {
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    if MODE_U8 != (PretokMode::SuperBpeO200k as u8) && !camel {
+        let mut i = pos + 1;
+        while i < len && is_ascii_alpha_fast(unsafe { *ptr.add(i) }) {
+            i += 1;
+        }
+        if o200k_trailing_contr && i + 1 < len && unsafe { *ptr.add(i) } == b'\'' {
+            if let Some(clen) = match_ascii_contraction(bytes, i) {
+                i += clen;
+            }
+        }
+        return i;
+    }
+
+    if MODE_U8 != (PretokMode::SuperBpeO200k as u8) {
+        // CamelCase split (`o200k_base`, `Tekken`, `Kimi`) without SuperBPE overhead
+        let mut i = pos;
+        let mut seen_lower = unsafe { *ptr.add(i) }.is_ascii_lowercase();
+        i += 1;
+        while i < len {
+            let cb = unsafe { *ptr.add(i) };
+            if !is_ascii_alpha_fast(cb) {
+                break;
+            }
+            let is_up = cb <= b'Z';
+            if seen_lower && is_up {
+                break;
+            }
+            if !is_up {
+                seen_lower = true;
+            }
+            i += 1;
+        }
+        if o200k_trailing_contr && i + 1 < len && unsafe { *ptr.add(i) } == b'\'' {
+            if let Some(clen) = match_ascii_contraction(bytes, i) {
+                i += clen;
+            }
+        }
+        return i;
+    }
+
+    scan_ascii_word_mode(
+        bytes,
+        pos,
+        PretokMode::from_u8(MODE_U8),
+        camel,
+        o200k_trailing_contr,
+    )
+}
+
+#[inline(always)]
+fn is_ascii_punct_const<const MODE_U8: u8>(b: u8) -> bool {
+    if MODE_U8 == (PretokMode::DeepSeekV3 as u8) {
+        b > 0x20 && b < 0x7F && !b.is_ascii_alphanumeric()
+    } else {
+        b < 0x80 && !b.is_ascii_alphanumeric() && !is_ascii_ws_fast(b)
+    }
+}
+
+fn pretokenize_ascii_fast_fallback<F>(bytes: &[u8], mode: PretokMode, on_piece: &mut F)
 where
     F: FnMut(&[u8]),
 {

@@ -339,13 +339,7 @@ struct RankSlot {
 }
 
 #[inline(always)]
-fn fast_slice_eq(a: &[u8], b: &[u8]) -> bool {
-    let len = a.len();
-    if len != b.len() {
-        return false;
-    }
-    let pa = a.as_ptr();
-    let pb = b.as_ptr();
+unsafe fn fast_ptr_eq(pa: *const u8, pb: *const u8, len: usize) -> bool {
     unsafe {
         match len {
             0 => true,
@@ -365,9 +359,20 @@ fn fast_slice_eq(a: &[u8], b: &[u8]) -> bool {
                     && (pa.add(len - 8) as *const u64).read_unaligned()
                         == (pb.add(len - 8) as *const u64).read_unaligned()
             }
-            _ => a == b,
+            _ => {
+                std::slice::from_raw_parts(pa, len) == std::slice::from_raw_parts(pb, len)
+            }
         }
     }
+}
+
+#[inline(always)]
+fn fast_slice_eq(a: &[u8], b: &[u8]) -> bool {
+    let len = a.len();
+    if len != b.len() {
+        return false;
+    }
+    unsafe { fast_ptr_eq(a.as_ptr(), b.as_ptr(), len) }
 }
 
 #[inline(always)]
@@ -626,14 +631,32 @@ impl FlatRankTable {
 
     #[inline(always)]
     pub fn get_rank_with_hash(&self, token: &[u8], hash: u64) -> Option<u32> {
-        let want_tag = token.len().min(255) as u32;
+        let len = token.len();
+        if len < 255 {
+            let want_tag = len as u32;
+            let tok_ptr = token.as_ptr();
+            let mut idx = (hash as usize) & self.mask;
+            loop {
+                let slot = unsafe { *self.slots_ptr.add(idx) };
+                if slot.rank == EMPTY_RANK {
+                    return None;
+                }
+                if (slot.offset_len & 0xFF) == want_tag {
+                    let sp = unsafe { self.slab_ptr.add((slot.offset_len >> 8) as usize) };
+                    if unsafe { fast_ptr_eq(sp, tok_ptr, len) } {
+                        return Some(slot.rank);
+                    }
+                }
+                idx = (idx + 1) & self.mask;
+            }
+        }
         let mut idx = (hash as usize) & self.mask;
         loop {
             let slot = unsafe { *self.slots_ptr.add(idx) };
             if slot.rank == EMPTY_RANK {
                 return None;
             }
-            if (slot.offset_len & 0xFF) == want_tag {
+            if (slot.offset_len & 0xFF) == 255 {
                 let slice = unsafe { slot_bytes(self.slab_ptr, slot.offset_len) };
                 if fast_slice_eq(slice, token) {
                     return Some(slot.rank);
@@ -1366,10 +1389,10 @@ pub(crate) fn base64_decode_into(input: &[u8], out: &mut [u8]) -> Option<usize> 
 //   counts across all 16 Go goroutines / Rayon threads while sampling overwrites `1/8` to avoid MESI write storms!)
 // ============================================================================
 
-const L1_CACHE_SLOTS: usize = 4_096;
+const L1_CACHE_SLOTS: usize = 16_384;
 const L1_CACHE_MASK: usize = L1_CACHE_SLOTS - 1;
 
-const L2_SHARED_SLOTS: usize = 65_536;
+const L2_SHARED_SLOTS: usize = 262_144;
 const L2_SHARED_MASK: usize = L2_SHARED_SLOTS - 1;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1509,14 +1532,36 @@ fn count_piece_bpe_fast(
         };
     }
 
-    // 1c. Mathematical O(1) 4-byte unmergeable shortcut (`0.8 ns`, ZERO TLS/L2 cache reads/writes, ZERO stack BPE!):
-    if len == 4
-        && is_plain_byte_bpe
-        && table.get_pair2_rank(piece[0], piece[1]) == EMPTY_RANK
-        && table.get_pair2_rank(piece[1], piece[2]) == EMPTY_RANK
-        && table.get_pair2_rank(piece[2], piece[3]) == EMPTY_RANK
-    {
-        return 4;
+    // 1c. Exact closed-form O(1) 4-byte piece solver (`~0.8 ns`, ZERO TLS/L2 cache reads/writes, ZERO stack BPE!):
+    // Since `get_rank_with_hash(piece)` above returned `None`, `piece[0..4]` is guaranteed NOT to merge to 1 token!
+    if len == 4 && is_plain_byte_bpe {
+        let r01 = table.get_pair2_rank(piece[0], piece[1]);
+        let r12 = table.get_pair2_rank(piece[1], piece[2]);
+        let r23 = table.get_pair2_rank(piece[2], piece[3]);
+        if r01 == EMPTY_RANK && r12 == EMPTY_RANK && r23 == EMPTY_RANK {
+            return 4;
+        }
+        if r01 <= r12 && r01 <= r23 {
+            return if r23 != EMPTY_RANK || table.get_rank(&piece[0..3]).is_some() {
+                2
+            } else {
+                3
+            };
+        }
+        if r12 <= r23 {
+            return if table.get_rank(&piece[0..3]).is_some()
+                || table.get_rank(&piece[1..4]).is_some()
+            {
+                2
+            } else {
+                3
+            };
+        }
+        return if r01 != EMPTY_RANK || table.get_rank(&piece[1..4]).is_some() {
+            2
+        } else {
+            3
+        };
     }
 
     // 2. Hoisted Thread-Local 256 KB Multi-Token L1 Cache lookup (`~0.8 ns`, zero TLS calls per piece!)
@@ -1527,8 +1572,8 @@ fn count_piece_bpe_fast(
         return entry.token_count as usize;
     }
 
-    // 3. Shared Lock-Free Atomic L2 Cache lookup (`~2.0 ns`, shares multi-token & Unigram counts across all 16 threads!)
-    let l2_idx = ((salted_hash >> 12) as usize) & L2_SHARED_MASK;
+    // 3. Shared Lock-Free Atomic 2 MB L2 Cache lookup (`~2.0 ns`, full 64-bit hash + 8-bit len across all 16 threads!)
+    let l2_idx = (salted_hash as usize) & L2_SHARED_MASK;
     let l2_word = unsafe { l2_slice.get_unchecked(l2_idx) }.load(Ordering::Relaxed);
     if let Some(count) = unpack_l2_match(l2_word, salted_hash, len) {
         unsafe {
@@ -1553,7 +1598,7 @@ fn count_piece_bpe_fast(
     } else if len > MAX_STACK_BPE_LEN {
         run_heap_bpe_merge(table, piece)
     } else {
-        run_stack_bpe_merge(table, piece)
+        run_stack_bpe_merge_known(table, piece, is_plain_byte_bpe)
     };
 
     unsafe {
@@ -1565,7 +1610,6 @@ fn count_piece_bpe_fast(
     }
     if let Some(packed) = pack_l2_word(salted_hash, len, count)
         && packed != l2_word
-        && (l2_word == 0 || (salted_hash & 7) == 0)
     {
         unsafe { l2_slice.get_unchecked(l2_idx) }.store(packed, Ordering::Relaxed);
     }
@@ -2001,7 +2045,11 @@ const fn utf8_char_width(b0: u8) -> usize {
 }
 
 #[inline]
-fn run_stack_bpe_merge(table: &FlatRankTable, piece: &[u8]) -> usize {
+fn run_stack_bpe_merge_known(
+    table: &FlatRankTable,
+    piece: &[u8],
+    known_not_single: bool,
+) -> usize {
     let n = piece.len();
     if n <= 1 {
         return n;
@@ -2035,13 +2083,15 @@ fn run_stack_bpe_merge(table: &FlatRankTable, piece: &[u8]) -> usize {
             } else {
                 EMPTY_RANK
             };
-            nodes[i] = MergeNode {
-                start: i as u16,
-                end: (i + 1) as u16,
-                prev: if i == 0 { NO_LINK } else { (i - 1) as u16 },
-                next: if i + 1 < n { (i + 1) as u16 } else { NO_LINK },
-                pair_rank,
-            };
+            unsafe {
+                *nodes.get_unchecked_mut(i) = MergeNode {
+                    start: i as u16,
+                    end: (i + 1) as u16,
+                    prev: if i == 0 { NO_LINK } else { (i - 1) as u16 },
+                    next: if i + 1 < n { (i + 1) as u16 } else { NO_LINK },
+                    pair_rank,
+                };
+            }
         }
         // Early exit: if NO adjacent 2-byte pair can merge, return `n` immediately in 0 iterations!
         if first_best_rank == EMPTY_RANK {
@@ -2087,30 +2137,40 @@ fn run_stack_bpe_merge(table: &FlatRankTable, piece: &[u8]) -> usize {
             break;
         }
 
-        let b = best_idx as usize;
-        let right_idx = nodes[b].next;
-        let r = right_idx as usize;
-        let new_end = nodes[r].end;
-        let after_right = nodes[r].next;
-
-        nodes[b].end = new_end;
-        nodes[b].next = after_right;
-        if after_right != NO_LINK {
-            nodes[after_right as usize].prev = best_idx;
-            let ar_end = nodes[after_right as usize].end as usize;
-            nodes[b].pair_rank = table
-                .get_rank(&piece[nodes[b].start as usize..ar_end])
-                .unwrap_or(EMPTY_RANK);
-        } else {
-            nodes[b].pair_rank = EMPTY_RANK;
+        // When `piece[0..n]` was already checked and is NOT a single token, `active_count` can never reach 1:
+        // merging 3 remaining nodes down to 2 guarantees the final count is 2!
+        if known_not_single && active_count == 3 {
+            return 2;
         }
 
-        let prev_idx = nodes[b].prev;
-        if prev_idx != NO_LINK {
-            let p = prev_idx as usize;
-            nodes[p].pair_rank = table
-                .get_rank(&piece[nodes[p].start as usize..new_end as usize])
-                .unwrap_or(EMPTY_RANK);
+        let b = best_idx as usize;
+        let right_idx = unsafe { (*nodes.get_unchecked(b)).next };
+        let r = right_idx as usize;
+        let new_end = unsafe { (*nodes.get_unchecked(r)).end };
+        let after_right = unsafe { (*nodes.get_unchecked(r)).next };
+
+        unsafe {
+            (*nodes.get_unchecked_mut(b)).end = new_end;
+            (*nodes.get_unchecked_mut(b)).next = after_right;
+            if after_right != NO_LINK {
+                (*nodes.get_unchecked_mut(after_right as usize)).prev = best_idx;
+                let ar_end = (*nodes.get_unchecked(after_right as usize)).end as usize;
+                let b_start = (*nodes.get_unchecked(b)).start as usize;
+                (*nodes.get_unchecked_mut(b)).pair_rank = table
+                    .get_rank(piece.get_unchecked(b_start..ar_end))
+                    .unwrap_or(EMPTY_RANK);
+            } else {
+                (*nodes.get_unchecked_mut(b)).pair_rank = EMPTY_RANK;
+            }
+
+            let prev_idx = (*nodes.get_unchecked(b)).prev;
+            if prev_idx != NO_LINK {
+                let p = prev_idx as usize;
+                let p_start = (*nodes.get_unchecked(p)).start as usize;
+                (*nodes.get_unchecked_mut(p)).pair_rank = table
+                    .get_rank(piece.get_unchecked(p_start..new_end as usize))
+                    .unwrap_or(EMPTY_RANK);
+            }
         }
 
         active_count -= 1;
@@ -2453,7 +2513,28 @@ fn build_embedded_bpe_table() -> FlatRankTable {
 // Public Ultra-Fast Counting Entrypoints (All 7 Exact Vocabularies + Rayon)
 // ============================================================================
 
-const PARALLEL_THRESHOLD_BYTES: usize = 12 * 1024;
+// Adaptive Rayon Concurrency Guard:
+// - Below 12 KB (`< PARALLEL_MIN_BYTES`): always zero-alloc serial (`0.00 ns` atomic overhead).
+// - `>= 12 KB` when 1-2 callers are active (`prev < 2`, e.g. single-goroutine 20 KB - 600 KB): fans out across all Rayon cores!
+// - `12 KB .. 128 KB` when multiple external goroutines/threads are already active (`prev >= 2`, e.g. 16 Go goroutines on 20 KB):
+//   runs zero-alloc serial directly on each caller thread, eliminating 16x16 Rayon pool contention!
+const PARALLEL_MIN_BYTES: usize = 12 * 1024;
+const PARALLEL_ALWAYS_BYTES: usize = 128 * 1024;
+
+#[repr(align(64))]
+struct AlignedAtomicUsize(std::sync::atomic::AtomicUsize);
+
+static IN_FLIGHT_LARGE: AlignedAtomicUsize =
+    AlignedAtomicUsize(std::sync::atomic::AtomicUsize::new(0));
+
+struct LargeInFlightGuard;
+
+impl Drop for LargeInFlightGuard {
+    #[inline(always)]
+    fn drop(&mut self) {
+        IN_FLIGHT_LARGE.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// Warm-maps all synced `.anytokbpe` vocabularies via `mmap` (~5-15 µs total!).
 pub fn preload_all_exact_tables() {
@@ -3274,12 +3355,6 @@ const BIG_MEMO_SLOTS: usize = 2_048;
 const BIG_MEMO_MASK: usize = BIG_MEMO_SLOTS - 1;
 
 #[derive(Clone, Copy, Debug, Default)]
-#[repr(C, align(16))]
-struct SeenBucket4 {
-    tags: [u32; 4],
-}
-
-#[derive(Clone, Copy, Debug, Default)]
 #[repr(C, align(32))]
 struct BigDocMemoSlot {
     lo: u64,
@@ -3290,38 +3365,31 @@ struct BigDocMemoSlot {
 }
 
 struct TlsDocMemoState {
-    seen_buckets: Option<Box<[SeenBucket4; DOC_SKETCH_BUCKETS]>>,
+    // 4 KiB inline 4-way `u16` FIFO sketch (`1` `u64` register = four `u16` tags per bucket, 0 extra Box indirection!)
+    seen_packs: [u64; DOC_SKETCH_BUCKETS],
     slots: Option<Box<[BigDocMemoSlot; BIG_MEMO_SLOTS]>>,
 }
 
 impl TlsDocMemoState {
     const fn new() -> Self {
         Self {
-            seen_buckets: None,
+            seen_packs: [0u64; DOC_SKETCH_BUCKETS],
             slots: None,
         }
     }
 
     #[inline(always)]
-    fn probe_or_record_seen(&mut self, idx: usize, tag: u32) -> bool {
-        let buckets = self.seen_buckets.get_or_insert_with(|| {
-            let layout = std::alloc::Layout::new::<[SeenBucket4; DOC_SKETCH_BUCKETS]>();
-            unsafe {
-                let ptr = std::alloc::alloc_zeroed(layout) as *mut [SeenBucket4; DOC_SKETCH_BUCKETS];
-                if ptr.is_null() {
-                    std::alloc::handle_alloc_error(layout);
-                }
-                Box::from_raw(ptr)
-            }
-        });
-        let b = unsafe { buckets.get_unchecked_mut(idx) };
-        if b.tags[0] == tag || b.tags[1] == tag || b.tags[2] == tag || b.tags[3] == tag {
+    fn probe_or_record_seen(&mut self, idx: usize, tag: u16) -> bool {
+        let slot = unsafe { self.seen_packs.get_unchecked_mut(idx) };
+        let w = *slot;
+        if (w as u16) == tag
+            || ((w >> 16) as u16) == tag
+            || ((w >> 32) as u16) == tag
+            || ((w >> 48) as u16) == tag
+        {
             return true;
         }
-        b.tags[3] = b.tags[2];
-        b.tags[2] = b.tags[1];
-        b.tags[1] = b.tags[0];
-        b.tags[0] = tag;
+        *slot = (w << 16) | (tag as u64);
         false
     }
 
@@ -3376,14 +3444,15 @@ thread_local! {
 }
 
 #[inline(always)]
-fn sample_doc_sketch(bytes: &[u8], meta: u32) -> (usize, u32) {
+fn sample_doc_sketch(bytes: &[u8], meta: u32) -> (usize, u16) {
     let len = bytes.len();
     let ptr = bytes.as_ptr();
+    // Touch first cache line (`0..16`, warming L1d for `is_pure_ascii_simd`!), midpoint, and tail (`len - 8..len`)!
     let (w0, w1, w2, w3) = unsafe {
         (
             (ptr as *const u64).read_unaligned(),
-            (ptr.add(len / 3) as *const u64).read_unaligned(),
-            (ptr.add((len * 2) / 3) as *const u64).read_unaligned(),
+            (ptr.add(8) as *const u64).read_unaligned(),
+            (ptr.add(len / 2) as *const u64).read_unaligned(),
             (ptr.add(len - 8) as *const u64).read_unaligned(),
         )
     };
@@ -3394,7 +3463,7 @@ fn sample_doc_sketch(bytes: &[u8], meta: u32) -> (usize, u32) {
         ^ ((len as u64).wrapping_mul(0x517C_C1B7_2722_0A95))
         ^ (meta as u64);
     let idx = (h as usize) & DOC_SKETCH_MASK;
-    let tag = ((h >> 32) as u32).max(1);
+    let tag = (((h >> 48) ^ (h >> 32)) as u16).max(1);
     (idx, tag)
 }
 
@@ -3461,11 +3530,14 @@ fn count_raw_with_exact_table_known(
     mode: PretokMode,
     known_ascii: Option<bool>,
 ) -> usize {
-    if bytes.len() >= PARALLEL_THRESHOLD_BYTES {
-        count_bytes_parallel(bytes, table, mode)
-    } else {
-        count_bytes_serial_known(bytes, table, mode, known_ascii)
+    if bytes.len() >= PARALLEL_MIN_BYTES {
+        let prev = IN_FLIGHT_LARGE.0.fetch_add(1, Ordering::Relaxed);
+        let _guard = LargeInFlightGuard;
+        if prev < 2 || bytes.len() >= PARALLEL_ALWAYS_BYTES {
+            return count_bytes_parallel(bytes, table, mode);
+        }
     }
+    count_bytes_serial_known(bytes, table, mode, known_ascii)
 }
 
 pub fn count_text_tokens_with_table(
