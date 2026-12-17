@@ -948,6 +948,22 @@ impl XlmrPrecompiledTrie {
         let mut pos = 0usize;
 
         while pos < len {
+            // UAX #29 GB3/GB4/GB5 (`÷ (Control|CR|LF)` and `(Control|CR|LF) ÷` precede GB9/GB9b!):
+            // `\t`, `\n`, `\x0c`, `\r`, and `\r\n` never combine with neighbors and map directly to `' '`!
+            match sb[pos] {
+                b'\n' | b'\t' | 0x0C => {
+                    out.push_slice(b" ");
+                    pos += 1;
+                    continue;
+                }
+                b'\r' => {
+                    out.push_slice(b" ");
+                    pos += if pos + 1 < len && sb[pos + 1] == b'\n' { 2 } else { 1 };
+                    continue;
+                }
+                _ => {}
+            }
+
             // Fast-skip interior of any `>= 3`-byte printable ASCII (`0x20..=0x7E`) run:
             // By UAX #29 GB999 (`Other ÷ Other`), `sb[a+1..b-1]` cannot attach to a preceding `Prepend`
             // or a following `Extend`/`SpacingMark`, and `0` single `0x20..=0x7E` bytes exist in the Darts trie!

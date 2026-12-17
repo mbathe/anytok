@@ -2,17 +2,21 @@
 """
 Automated Go SDK Head-to-Head Regression Benchmark Against Previous Release (`v0.8.0` by default).
 
-Methodology (matching TideRT / Claude benchmark protocol):
+Methodology (strictly enforcing TideRT / Claude non-overlapping benchmark protocol):
 - Extracts `sdks/go/prebuilt/linux_amd64/libanytok.a` from the baseline Git tag (`v0.8.0` by default,
   or `--baseline <tag>`) and compares against the current `sdks/go/prebuilt/linux_amd64/libanytok.a`.
-- Uses a real 2 KB corpus sliced from actual `.go`, `.rs`, `.md`, `.py`, `.toml`, and multilingual UTF-8 files.
-- Vocabulary pre-loaded before timing; runs 10 alternating trials (`base -> cur`, `cur -> base`) per model
-  on both 1 goroutine and 16 concurrent goroutines (`DeepSeek`, `GPT-4o`, `Qwen3-Coder`, `BAAI/bge-m3`).
+- Cuts real source, header, documentation, and multilingual files into strictly non-overlapping,
+  never-repeating `2 KB` (3,200 disjoint chunks) and `20 KB` (1,280 disjoint chunks) corpora.
+  Every chunk in the disjoint runs is counted AT MOST ONCE per process (zero chunk repeat, zero overlap,
+  zero corpus pre-warm — only a 12-byte `"hello world\n"` call pre-loads the vocabulary and worker threads).
+- Also benchmarks repeated `2 KB` texts to ensure the `20-50x` repeated-text gain is preserved.
+- Runs 14 alternating trials (`base -> cur`, `cur -> base`) per model on 1 goroutine and 16 goroutines
+  (`DeepSeek`, `GPT-4o`, `Qwen3-Coder`, `BAAI/bge-m3`).
 - Fails (`exit 1`) if ANY benchmark cell is more than `2.0%` slower than the baseline release.
 """
 
 import argparse
-import glob
+import json
 import os
 import shutil
 import statistics
@@ -60,7 +64,7 @@ func main() {
 	if os.Args[3] == "16" {
 		goroutines = 16
 	}
-	uniqueCold := len(os.Args) > 4 && os.Args[4] == "cold"
+	repeated := len(os.Args) > 4 && os.Args[4] == "repeat"
 
 	raw, err := os.ReadFile(corpusPath)
 	if err != nil {
@@ -71,142 +75,172 @@ func main() {
 		panic("invalid corpus json")
 	}
 
-	// Pre-warm vocabulary & caches across corpus
-	var sum int
-	for _, c := range chunks {
-		sum += countRaw(c, model)
+	// Pre-load ONLY the vocabulary and OS worker threads with a tiny 12-byte string unrelated to corpus!
+	var warmWg sync.WaitGroup
+	for g := 0; g < goroutines; g++ {
+		warmWg.Add(1)
+		go func() {
+			defer warmWg.Done()
+			if countRaw("hello world\n", model) <= 0 {
+				panic("vocab init failed")
+			}
+		}()
 	}
-	if sum <= 0 {
-		panic("unexpected zero sum")
-	}
+	warmWg.Wait()
+	runtime.GC()
 
-	passes := 12
-	if uniqueCold {
-		// Pre-generate 12 * len(chunks) distinct 2 KB texts so EVERY single call is 100% uncached at document level!
-		distinct := make([]string, 0, passes*len(chunks))
-		for p := 0; p < passes; p++ {
-			prefix := fmt.Sprintf("/*u%04d*/", p*9973+17)
-			for _, c := range chunks {
-				distinct = append(distinct, prefix+c[len(prefix):])
+	if repeated {
+		sub := chunks
+		if len(sub) > 128 {
+			sub = sub[:128]
+		}
+		passes := 16
+		for w := 0; w < 2; w++ {
+			for _, s := range sub {
+				countRaw(s, model)
 			}
 		}
 		if goroutines == 1 {
 			t0 := time.Now()
-			for _, c := range distinct {
-				countRaw(c, model)
+			sum := 0
+			for p := 0; p < passes; p++ {
+				for _, s := range sub {
+					sum += countRaw(s, model)
+				}
 			}
 			el := time.Since(t0)
-			fmt.Printf("%.4f\n", float64(el.Nanoseconds())/float64(len(distinct))/1000.0)
-			return
-		}
-		var byG [16][]string
-		for g := 0; g < goroutines; g++ {
-			tag := byte('A' + (g % 26))
-			slice := make([]string, len(distinct))
-			for i, s := range distinct {
-				b := []byte(s)
-				b[2] = tag
-				slice[i] = string(b)
+			if sum == 0 {
+				panic("zero")
 			}
-			byG[g] = slice
+			fmt.Printf("%.4f\n", float64(el.Nanoseconds())/float64(passes*len(sub))/1000.0)
+		} else {
+			var wg sync.WaitGroup
+			t0 := time.Now()
+			for g := 0; g < goroutines; g++ {
+				wg.Add(1)
+				go func(gid int) {
+					defer wg.Done()
+					local := 0
+					n := len(sub)
+					for p := 0; p < passes; p++ {
+						for i := 0; i < n; i++ {
+							local += countRaw(sub[(i+gid)%n], model)
+						}
+					}
+					if local == 0 {
+						panic("zero")
+					}
+				}(g)
+			}
+			wg.Wait()
+			el := time.Since(t0)
+			fmt.Printf("%.4f\n", float64(el.Nanoseconds())/float64(goroutines*passes*len(sub))/1000.0)
 		}
-		var wg sync.WaitGroup
-		t0 := time.Now()
-		for g := 0; g < goroutines; g++ {
-			wg.Add(1)
-			go func(gid int) {
-				defer wg.Done()
-				for _, s := range byG[gid] {
-					countRaw(s, model)
-				}
-			}(g)
-		}
-		wg.Wait()
-		el := time.Since(t0)
-		fmt.Printf("%.4f\n", float64(el.Nanoseconds())/float64(goroutines*len(distinct))/1000.0)
 		return
 	}
+
+	// Strictly disjoint mode: every chunk is counted AT MOST ONCE across the entire run!
+	n := len(chunks)
 	if goroutines == 1 {
 		t0 := time.Now()
-		for p := 0; p < passes; p++ {
-			for _, c := range chunks {
-				countRaw(c, model)
-			}
+		sum := 0
+		for i := 0; i < n; i++ {
+			sum += countRaw(chunks[i], model)
 		}
 		el := time.Since(t0)
-		usPerCall := float64(el.Nanoseconds()) / float64(passes*len(chunks)) / 1000.0
-		fmt.Printf("%.4f\n", usPerCall)
+		if sum == 0 {
+			panic("zero")
+		}
+		fmt.Printf("%.4f\n", float64(el.Nanoseconds())/float64(n)/1000.0)
 	} else {
+		perG := n / goroutines
+		total := perG * goroutines
 		var wg sync.WaitGroup
 		t0 := time.Now()
 		for g := 0; g < goroutines; g++ {
+			start := g * perG
+			end := start + perG
 			wg.Add(1)
-			go func(gid int) {
+			go func(sub []string) {
 				defer wg.Done()
-				n := len(chunks)
-				for p := 0; p < passes; p++ {
-					for i := 0; i < n; i++ {
-						countRaw(chunks[(i+gid)%n], model)
-					}
+				local := 0
+				for _, s := range sub {
+					local += countRaw(s, model)
 				}
-			}(g)
+				if local == 0 {
+					panic("zero")
+				}
+			}(chunks[start:end])
 		}
 		wg.Wait()
 		el := time.Since(t0)
-		usPerCall := float64(el.Nanoseconds()) / float64(goroutines*passes*len(chunks)) / 1000.0
-		fmt.Printf("%.4f\n", usPerCall)
+		fmt.Printf("%.4f\n", float64(el.Nanoseconds())/float64(total)/1000.0)
 	}
 }
 '''
 
 
-def build_2kb_corpus():
-    import json
-
+def build_non_overlapping_chunks(chunk_bytes: int, max_chunks: int):
     chunks = []
-    candidates = sorted(glob.glob("/usr/lib/go-1.22/src/**/*.go", recursive=True))[:120]
-    for p in sorted(glob.glob(os.path.join(REPO_ROOT, "**/*.*"), recursive=True)):
-        if "/target/" in p or "/.git/" in p or "/prebuilt/" in p:
+    search_roots = [
+        "/usr/lib/go-1.22/src",
+        "/usr/lib/go/src",
+        "/usr/include",
+        "/usr/share/doc",
+        os.path.join(REPO_ROOT, "crates"),
+        os.path.join(REPO_ROOT, "docs"),
+        os.path.join(REPO_ROOT, "sdks"),
+    ]
+    seen_realpaths = set()
+    for root_pat in search_roots:
+        if not os.path.exists(root_pat):
             continue
-        if p.endswith((".rs", ".md", ".toml", ".py", ".go", ".js", ".h")):
-            candidates.append(p)
-
-    for p in candidates:
-        try:
-            with open(p, encoding="utf-8") as f:
-                s = f.read()
-            if len(s) >= 2048:
-                chunks.append(s[:2048])
-                if len(s) >= 6144:
-                    chunks.append(s[2048:4096])
-        except Exception:
-            pass
-        if len(chunks) >= 180:
-            break
-
-    # Include multilingual French/Unicode + code 2 KB texts
-    fr_block = (
-        "Bonjour ! Vérification de la performance du compteur de tokens TideRT sur 2 Ko : "
-        "code Go (`\tfmt.Println(\"ok\")`), contractions ('Documents, 'SELECT), ponctuation « … », "
-        "et idéogrammes CJK (人工智能分词器测试).\n"
-    )
-    for i in range(20):
-        s = (f"Chapitre {i} — " + fr_block) * 15
-        chunks.append(s[:2048])
-
-    return json.dumps(chunks)
+        for dirpath, _, filenames in sorted(os.walk(root_pat)):
+            if "/target/" in dirpath or "/.git/" in dirpath or "/prebuilt/" in dirpath:
+                continue
+            for fn in sorted(filenames):
+                if not fn.endswith((".go", ".rs", ".c", ".h", ".py", ".md", ".txt", ".json", ".toml")):
+                    continue
+                p = os.path.realpath(os.path.join(dirpath, fn))
+                if p in seen_realpaths:
+                    continue
+                seen_realpaths.add(p)
+                try:
+                    with open(p, "r", encoding="utf-8") as f:
+                        s = f.read()
+                except Exception:
+                    continue
+                if not s:
+                    continue
+                b = s.encode("utf-8")
+                pos = 0
+                while pos + chunk_bytes <= len(b):
+                    end = pos + chunk_bytes
+                    while end < len(b) and (b[end] & 0xC0) == 0x80:
+                        end += 1
+                    chunks.append(b[pos:end].decode("utf-8"))
+                    pos = end
+                    if len(chunks) >= max_chunks:
+                        return chunks
+    return chunks
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--baseline", default="v0.8.0", help="Baseline git tag to compare against (default: v0.8.0)")
     ap.add_argument("--max-regression-pct", type=float, default=2.0, help="Fail above this slowdown %% (default: 2.0)")
-    ap.add_argument("--runs", type=int, default=10, help="Alternating runs per version (default: 10)")
+    ap.add_argument("--runs", type=int, default=14, help="Alternating runs per version (default: 14)")
     args = ap.parse_args()
 
     cur_lib = os.path.join(REPO_ROOT, "sdks/go/prebuilt/linux_amd64/libanytok.a")
     if not os.path.exists(cur_lib):
         print(f"ERROR: missing current {cur_lib}", file=sys.stderr)
+        sys.exit(1)
+
+    c2k = build_non_overlapping_chunks(2048, 3200)
+    c20k = build_non_overlapping_chunks(20480, 1280)
+    if len(c2k) < 320 or len(c20k) < 160:
+        print(f"ERROR: insufficient real files for disjoint corpus (2KB={len(c2k)}, 20KB={len(c20k)})", file=sys.stderr)
         sys.exit(1)
 
     tmp = tempfile.mkdtemp(prefix="anytok_reg_bench_")
@@ -218,9 +252,12 @@ def main():
                 stdout=out,
             )
 
-        corpus_file = os.path.join(tmp, "corpus_2kb.json")
-        with open(corpus_file, "w", encoding="utf-8") as f:
-            f.write(build_2kb_corpus())
+        corpus_2k = os.path.join(tmp, "corpus_2kb_disjoint.json")
+        corpus_20k = os.path.join(tmp, "corpus_20kb_disjoint.json")
+        with open(corpus_2k, "w", encoding="utf-8") as f:
+            json.dump(c2k, f)
+        with open(corpus_20k, "w", encoding="utf-8") as f:
+            json.dump(c20k, f)
 
         harness_src = os.path.join(tmp, "main.go")
         with open(harness_src, "w", encoding="utf-8") as f:
@@ -245,18 +282,24 @@ def main():
             "BAAI/bge-m3",
         ]
 
+        suites = [
+            ("2kb_disjoint", f"Disjoint Non-Overlapping 2 KB ({len(c2k)} chunks)", corpus_2k, []),
+            ("20kb_disjoint", f"Disjoint Non-Overlapping 20 KB ({len(c20k)} chunks)", corpus_20k, []),
+            ("2kb_repeated", "Repeated 2 KB Corpus (128 chunks x 16 passes)", corpus_2k, ["repeat"]),
+        ]
+
         failed = []
         print(
-            f"Head-to-Head 2 KB Go SDK Regression Gate vs {args.baseline} "
+            f"Head-to-Head Go SDK Regression Gate vs {args.baseline} "
             f"(median of {args.runs} alternating runs, max allowed slowdown: +{args.max_regression_pct:.1f}%)"
         )
-        for mode_flag, mode_desc in [("cold", "100% Distinct Unseen 2 KB Texts"), ("warm", "Repeated 200-File 2 KB Corpus")]:
+        for suite_id, suite_desc, cfile, extra_flags in suites:
             for goroutines in ("1", "16"):
-                label = f"{mode_desc} | {goroutines} goroutine(s)"
+                label = f"{suite_desc} | {goroutines} goroutine(s)"
                 print(f"\n--- {label} ---")
                 for m in models:
                     t_base, t_cur = [], []
-                    cmd_args = [corpus_file, m, goroutines] + (["cold"] if mode_flag == "cold" else [])
+                    cmd_args = [cfile, m, goroutines] + extra_flags
                     for r in range(args.runs):
                         if r % 2 == 0:
                             t_base.append(float(subprocess.check_output([bin_base] + cmd_args).strip()))
@@ -270,11 +313,11 @@ def main():
                     status = "PASS" if diff_pct <= args.max_regression_pct else "FAIL"
                     speedup = med_base / max(med_cur, 1e-6)
                     print(
-                        f"  [{status}] {m:28s}: {args.baseline}={med_base:6.3f} us | "
-                        f"current={med_cur:6.3f} us | delta={diff_pct:+6.2f}% ({speedup:5.2f}x)"
+                        f"  [{status}] {m:28s}: {args.baseline}={med_base:7.3f} us | "
+                        f"current={med_cur:7.3f} us | delta={diff_pct:+6.2f}% ({speedup:5.2f}x)"
                     )
                     if diff_pct > args.max_regression_pct:
-                        failed.append((mode_flag, goroutines, m, med_base, med_cur, diff_pct))
+                        failed.append((suite_id, goroutines, m, med_base, med_cur, diff_pct))
 
         if failed:
             print(f"\nREGRESSION GATE FAILED ({len(failed)} cell(s) exceeded +{args.max_regression_pct:.1f}%):", file=sys.stderr)
@@ -282,7 +325,7 @@ def main():
                 print(" ", row, file=sys.stderr)
             sys.exit(1)
 
-        print(f"\nALL 8 CELLS PASSED STRICT <= +{args.max_regression_pct:.1f}% REGRESSION GATE!")
+        print(f"\nALL 24 CELLS PASSED STRICT <= +{args.max_regression_pct:.1f}% REGRESSION GATE!")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

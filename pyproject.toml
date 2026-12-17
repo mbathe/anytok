@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "anytok"
-version = "0.10.0"
+version = "0.10.1"
 description = "Ultra-fast, 100% offline pre-flight LLM & RAG token counter, multimodal X-Ray, 809-model cost matrix, and AST-safe budget fitter in Rust (49 embedded official vocabularies, zero downloads)"
 readme = "README.md"
 requires-python = ">=3.8"
