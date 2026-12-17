@@ -10,8 +10,12 @@ use std::str;
 
 use anytok_core::{
     CostOptions, FitOptions, NormalizedPayload, audit_directory,
-    bpe::{count_model_tokens_with_special, count_text_tokens, preload_all_exact_tables},
-    compare, count, fit_json_payload, global_registry, is_exact_model, xray,
+    bpe::{
+        count_model_tokens_with_special, count_raw_bytes_lossy, preload_all_exact_tables,
+    },
+    compare, count, fit_json_payload, global_registry, is_exact_model, resolve_model_fast,
+    simd::is_pure_ascii_simd,
+    xray,
 };
 use rayon::prelude::*;
 use serde::Serialize;
@@ -137,21 +141,34 @@ pub unsafe extern "C" fn anytok_count_raw_slice_ext(
     allow_special: i32,
 ) -> i64 {
     match catch_unwind(AssertUnwindSafe(|| {
-        let Ok(text) = (unsafe { slice_to_lossy_str(text_ptr, text_len) }) else {
+        if text_len > 0 && text_ptr.is_null() {
             return -1;
-        };
+        }
         let Ok(model_opt) = (unsafe { opt_slice_to_str(model_ptr, model_len) }) else {
             return -1;
         };
         let model_id = model_opt.unwrap_or("openai/gpt-4o");
-        let Some(spec) = global_registry().resolve(model_id) else {
+        let Some(spec) = resolve_model_fast(model_id) else {
             return -1;
         };
-        if allow_special != 0 {
-            count_model_tokens_with_special(&text, model_id, &spec.id, spec.tokenizer) as i64
-        } else {
-            count_text_tokens(&text, spec.tokenizer) as i64
+        if text_len == 0 {
+            return 0;
         }
+        let bytes = unsafe { slice::from_raw_parts(text_ptr, text_len) };
+
+        if allow_special == 0 {
+            return count_raw_bytes_lossy(bytes, spec.tokenizer) as i64;
+        }
+
+        let text: Cow<'_, str> = if is_pure_ascii_simd(bytes) {
+            Cow::Borrowed(unsafe { str::from_utf8_unchecked(bytes) })
+        } else {
+            match str::from_utf8(bytes) {
+                Ok(s) => Cow::Borrowed(s),
+                Err(_) => String::from_utf8_lossy(bytes),
+            }
+        };
+        count_model_tokens_with_special(&text, model_id, &spec.id, spec.tokenizer) as i64
     })) {
         Ok(v) => v,
         Err(_) => ANYTOK_ERR_PANIC,
@@ -179,7 +196,7 @@ pub unsafe extern "C" fn anytok_count_batch_slices(
             return -1;
         };
         let model_id = model_opt.unwrap_or("openai/gpt-4o");
-        let Some(spec) = global_registry().resolve(model_id) else {
+        let Some(spec) = resolve_model_fast(model_id) else {
             return -1;
         };
         let fam = spec.tokenizer;
@@ -202,12 +219,8 @@ pub unsafe extern "C" fn anytok_count_batch_slices(
         let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
         out.par_iter_mut()
             .zip(raw_slices.par_iter())
-            .for_each(|(dst, &b)| match str::from_utf8(b) {
-                Ok(s) => *dst = count_text_tokens(s, fam) as u64,
-                Err(_) => {
-                    let lossy = String::from_utf8_lossy(b);
-                    *dst = count_text_tokens(&lossy, fam) as u64;
-                }
+            .for_each(|(dst, &b)| {
+                *dst = count_raw_bytes_lossy(b, fam) as u64;
             });
         0
     })) {
@@ -237,7 +250,7 @@ pub unsafe extern "C" fn anytok_count_batch_packed(
             return -1;
         };
         let model_id = model_opt.unwrap_or("openai/gpt-4o");
-        let Some(spec) = global_registry().resolve(model_id) else {
+        let Some(spec) = resolve_model_fast(model_id) else {
             return -1;
         };
         let fam = spec.tokenizer;
@@ -266,12 +279,8 @@ pub unsafe extern "C" fn anytok_count_batch_packed(
         let out = unsafe { slice::from_raw_parts_mut(out_counts, num_items) };
         out.par_iter_mut()
             .zip(raw_slices.par_iter())
-            .for_each(|(dst, &b)| match str::from_utf8(b) {
-                Ok(s) => *dst = count_text_tokens(s, fam) as u64,
-                Err(_) => {
-                    let lossy = String::from_utf8_lossy(b);
-                    *dst = count_text_tokens(&lossy, fam) as u64;
-                }
+            .for_each(|(dst, &b)| {
+                *dst = count_raw_bytes_lossy(b, fam) as u64;
             });
         0
     })) {

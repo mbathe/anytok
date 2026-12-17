@@ -191,7 +191,7 @@ def main():
             ("qwen/qwen4-max", f"{TOK_DIR}/Qwen__Qwen3.5-35B-A3B.json", "hf"),
             ("z-ai/glm-4.6", f"{TOK_DIR}/zai-org__GLM-4.6.json", "hf"),
             ("z-ai/glm-5", f"{TOK_DIR}/zai-org__GLM-5.json", "hf"),
-            ("BAAI/bge-m3", f"{TOK_DIR}/intfloat__multilingual-e5-small.json", "hf"),
+            ("BAAI/bge-m3", f"{TOK_DIR}/BAAI__bge-m3.json", "hf"),
         ])
 
     print("\n=== 2. Verifying ALL 1,112,064 Space-Prefixed Unicode Characters (\" X\") ===")

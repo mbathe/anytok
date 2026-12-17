@@ -115,6 +115,108 @@ fn is_pure_ascii_swar(bytes: &[u8]) -> bool {
     true
 }
 
+/// Finds the byte offset of the first non-ASCII byte (`>= 0x80`), or `bytes.len()` if pure ASCII,
+/// using AVX2 32-byte `movemask` + `trailing_zeros` / 64-bit SWAR!
+#[inline]
+pub fn first_non_ascii_offset_simd(bytes: &[u8]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return unsafe { first_non_ascii_avx2(bytes) };
+        }
+    }
+    first_non_ascii_swar(bytes)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn first_non_ascii_avx2(bytes: &[u8]) -> usize {
+    use std::arch::x86_64::*;
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+    unsafe {
+        while i + 32 <= len {
+            let c = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            let mask = _mm256_movemask_epi8(c) as u32;
+            if mask != 0 {
+                return i + (mask.trailing_zeros() as usize);
+            }
+            i += 32;
+        }
+    }
+    i + first_non_ascii_swar(&bytes[i..])
+}
+
+#[inline]
+fn first_non_ascii_swar(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let word = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+        let hi = word & 0x8080_8080_8080_8080;
+        if hi != 0 {
+            return i + ((hi.trailing_zeros() / 8) as usize);
+        }
+        i += 8;
+    }
+    while i < len {
+        if bytes[i] >= 0x80 {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+/// Checks in ~15 ns / 2 KB via AVX2 / SWAR whether `bytes` contains any byte `>= 0xCC`
+/// (UTF-8 lead byte for `>= U+0300`). Since zero codepoints `< U+0300` have `combining != 0`
+/// or `NFC_Quick_Check != Yes`, `!has_byte_ge_0xcc_simd(bytes)` proves `bytes` is 100% NFC!
+#[inline]
+pub fn has_byte_ge_0xcc_simd(bytes: &[u8]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return unsafe { has_byte_ge_0xcc_avx2(bytes) };
+        }
+    }
+    bytes.iter().any(|&b| b >= 0xCC)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn has_byte_ge_0xcc_avx2(bytes: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+    unsafe {
+        // Unsigned saturating subtract `0xCB`: non-zero iff byte >= `0xCC`!
+        let thresh = _mm256_set1_epi8(0xCBu8 as i8);
+        let zero = _mm256_setzero_si256();
+        while i + 64 <= len {
+            let c0 = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            let c1 = _mm256_loadu_si256(ptr.add(i + 32) as *const __m256i);
+            let s0 = _mm256_subs_epu8(c0, thresh);
+            let s1 = _mm256_subs_epu8(c1, thresh);
+            let any = _mm256_or_si256(s0, s1);
+            if _mm256_movemask_epi8(_mm256_cmpeq_epi8(any, zero)) != -1i32 {
+                return true;
+            }
+            i += 64;
+        }
+        while i + 32 <= len {
+            let c0 = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            let s0 = _mm256_subs_epu8(c0, thresh);
+            if _mm256_movemask_epi8(_mm256_cmpeq_epi8(s0, zero)) != -1i32 {
+                return true;
+            }
+            i += 32;
+        }
+    }
+    bytes[i..].iter().any(|&b| b >= 0xCC)
+}
+
 /// Scans a byte slice at 8+ GB/s using AVX2 (x86_64), NEON (aarch64), or scalar fallback.
 #[inline]
 pub fn scan_text_stats(bytes: &[u8]) -> TextScanStats {
@@ -558,8 +660,20 @@ where
 }
 
 #[inline]
-pub fn pretokenize_with_mode<F>(bytes: &[u8], mode: PretokMode, mut on_piece: F)
+pub fn pretokenize_with_mode<F>(bytes: &[u8], mode: PretokMode, on_piece: F)
 where
+    F: FnMut(&[u8]),
+{
+    pretokenize_with_mode_known_ascii(bytes, mode, None, on_piece);
+}
+
+#[inline]
+pub fn pretokenize_with_mode_known_ascii<F>(
+    bytes: &[u8],
+    mode: PretokMode,
+    known_ascii: Option<bool>,
+    mut on_piece: F,
+) where
     F: FnMut(&[u8]),
 {
     if mode == PretokMode::BertWordPiece {
@@ -568,7 +682,12 @@ where
     }
 
     if matches!(mode, PretokMode::XlmrUnigram | PretokMode::XlmrWhitespaceUnigram) {
-        pretokenize_xlmr_unigram(bytes, mode == PretokMode::XlmrUnigram, &mut on_piece);
+        pretokenize_xlmr_unigram_known(
+            bytes,
+            mode == PretokMode::XlmrUnigram,
+            known_ascii,
+            &mut on_piece,
+        );
         return;
     }
 
@@ -608,8 +727,11 @@ where
         return;
     }
 
-    // Ultra-fast pure-ASCII specialized DFA (eliminates 100% of UTF-8 decoding branches on code/JSON/EN!)
-    if is_pure_ascii_simd(bytes) {
+    let is_ascii = match known_ascii {
+        Some(a) => a,
+        None => is_pure_ascii_simd(bytes),
+    };
+    if is_ascii {
         pretokenize_ascii_fast(bytes, mode, &mut on_piece);
         return;
     }
@@ -787,6 +909,9 @@ impl XlmrPrecompiledTrie {
         let mut node_pos = ((root_unit >> 10) << ((root_unit & 0x200) >> 6)) as usize;
 
         for &b in utf8 {
+            if b == 0 {
+                break;
+            }
             let c = b as usize;
             node_pos ^= c;
             if node_pos >= n_units {
@@ -814,31 +939,150 @@ impl XlmrPrecompiledTrie {
         None
     }
 
-    /// Exact Hugging Face `spm_precompiled::Precompiled::transform` semantics:
-    /// walks Extended Grapheme Clusters (`< 6` UTF-8 bytes tried as whole grapheme returning first prefix match,
-    /// else codepoint-by-codepoint; characters unassigned in Unicode 16 are not merged as grapheme extenders).
+    /// Exact Hugging Face `spm_precompiled::Precompiled::transform` (`unicode-segmentation 1.13.3`) semantics
+    /// with printable-ASCII (`0x20..=0x7E`) zero-grapheme bulk fast-copy!
     #[inline]
-    fn transform_str(&self, s: &str, out: &mut Vec<u8>) {
-        for g in s.graphemes(true) {
+    fn transform_into<B: NormSink>(&self, s: &str, out: &mut B) {
+        let sb = s.as_bytes();
+        let len = sb.len();
+        let mut pos = 0usize;
+
+        while pos < len {
+            // Fast-skip interior of any `>= 3`-byte printable ASCII (`0x20..=0x7E`) run:
+            // By UAX #29 GB999 (`Other ÷ Other`), `sb[a+1..b-1]` cannot attach to a preceding `Prepend`
+            // or a following `Extend`/`SpacingMark`, and `0` single `0x20..=0x7E` bytes exist in the Darts trie!
+            if (0x20..=0x7E).contains(&sb[pos]) {
+                let mut end = pos + 1;
+                while end < len && (0x20..=0x7E).contains(&sb[end]) {
+                    end += 1;
+                }
+                let safe_start = if pos > 0 && sb[pos - 1] >= 0x80 {
+                    pos + 1
+                } else {
+                    pos
+                };
+                let safe_end = if end < len && sb[end] >= 0x80 {
+                    end.saturating_sub(1)
+                } else {
+                    end
+                };
+                if safe_end > safe_start {
+                    if safe_start > pos {
+                        self.transform_grapheme_slice(&s[pos..safe_start], out);
+                    }
+                    out.push_slice(&sb[safe_start..safe_end]);
+                    pos = safe_end;
+                    continue;
+                }
+            }
+
+            // Find end of non-ASCII / control island (stop once we see 2 consecutive printable ASCII bytes `0x20..=0x7E`,
+            // where the 2nd byte is guaranteed to be a UAX #29 grapheme boundary!)
+            let mut island_end = pos + 1;
+            while island_end < len && (sb[island_end] & 0xC0) == 0x80 {
+                island_end += 1;
+            }
+            while island_end < len {
+                if (0x20..=0x7E).contains(&sb[island_end])
+                    && island_end + 1 < len
+                    && (0x20..=0x7E).contains(&sb[island_end + 1])
+                {
+                    // Include `sb[island_end]` in the island in case `sb[island_end - 1]` was `Prepend`;
+                    // `island_end + 1` is guaranteed `Other ÷ Other` boundary!
+                    island_end += 1;
+                    break;
+                }
+                island_end += 1;
+                while island_end < len && (sb[island_end] & 0xC0) == 0x80 {
+                    island_end += 1;
+                }
+            }
+            self.transform_grapheme_slice(&s[pos..island_end], out);
+            pos = island_end;
+        }
+    }
+
+    #[inline]
+    fn transform_grapheme_slice<B: NormSink>(&self, sub: &str, out: &mut B) {
+        for g in sub.graphemes(true) {
             let gb = g.as_bytes();
             if gb.len() < 6
-                && !g
-                    .chars()
-                    .skip(1)
-                    .any(|c| get_general_category(c) == GeneralCategory::Unassigned)
                 && let Some(norm) = self.lookup_first_prefix(gb)
             {
-                out.extend_from_slice(norm);
+                out.push_slice(norm);
                 continue;
             }
             for (byte_off, ch) in g.char_indices() {
                 let slice = &gb[byte_off..byte_off + ch.len_utf8()];
                 if let Some(norm) = self.lookup_first_prefix(slice) {
-                    out.extend_from_slice(norm);
+                    out.push_slice(norm);
                 } else {
-                    out.extend_from_slice(slice);
+                    out.push_slice(slice);
                 }
             }
+        }
+    }
+}
+
+trait NormSink {
+    fn push_slice(&mut self, data: &[u8]);
+}
+
+impl NormSink for Vec<u8> {
+    #[inline(always)]
+    fn push_slice(&mut self, data: &[u8]) {
+        self.extend_from_slice(data);
+    }
+}
+
+struct StackOrHeapSink {
+    stack: [std::mem::MaybeUninit<u8>; 3072],
+    stack_len: usize,
+    heap: Option<Vec<u8>>,
+}
+
+impl StackOrHeapSink {
+    #[inline(always)]
+    fn new() -> Self {
+        Self {
+            stack: unsafe { std::mem::MaybeUninit::uninit().assume_init() },
+            stack_len: 0,
+            heap: None,
+        }
+    }
+
+    #[inline(always)]
+    fn as_slice(&self) -> &[u8] {
+        if let Some(ref v) = self.heap {
+            v.as_slice()
+        } else {
+            unsafe { std::slice::from_raw_parts(self.stack.as_ptr() as *const u8, self.stack_len) }
+        }
+    }
+}
+
+impl NormSink for StackOrHeapSink {
+    #[inline(always)]
+    fn push_slice(&mut self, data: &[u8]) {
+        if let Some(ref mut v) = self.heap {
+            v.extend_from_slice(data);
+        } else if self.stack_len + data.len() <= 3072 {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    (self.stack.as_mut_ptr() as *mut u8).add(self.stack_len),
+                    data.len(),
+                );
+            }
+            self.stack_len += data.len();
+        } else {
+            let mut v = Vec::with_capacity((self.stack_len + data.len()) * 2);
+            let cur = unsafe {
+                std::slice::from_raw_parts(self.stack.as_ptr() as *const u8, self.stack_len)
+            };
+            v.extend_from_slice(cur);
+            v.extend_from_slice(data);
+            self.heap = Some(v);
         }
     }
 }
@@ -846,16 +1090,24 @@ impl XlmrPrecompiledTrie {
 static XLMR_PRECOMPILED_TRIE: OnceLock<XlmrPrecompiledTrie> = OnceLock::new();
 
 /// Exact XLM-RoBERTa / SentencePiece Unigram `Precompiled(nmt_nfkc)` + `Replace(" {2,}", " ")` + `Metaspace`.
-/// Uses the official 237 KB SentencePiece Darts-clone double-array trie with exact `spm_precompiled` grapheme semantics!
-fn pretokenize_xlmr_unigram<F>(bytes: &[u8], emit_trailing_ws: bool, on_piece: &mut F)
-where
+/// Uses a zero-malloc 3 KB stack sink on `<= 2.5 KB` texts + printable-ASCII fast-copy + `spm_precompiled` Darts trie!
+fn pretokenize_xlmr_unigram_known<F>(
+    bytes: &[u8],
+    emit_trailing_ws: bool,
+    known_ascii: Option<bool>,
+    on_piece: &mut F,
+) where
     F: FnMut(&[u8]),
 {
     if bytes.is_empty() {
         return;
     }
 
-    if is_pure_ascii_simd(bytes) {
+    let is_ascii = match known_ascii {
+        Some(a) => a,
+        None => is_pure_ascii_simd(bytes),
+    };
+    if is_ascii {
         emit_xlmr_ascii_stream(bytes, emit_trailing_ws, on_piece);
         return;
     }
@@ -866,14 +1118,13 @@ where
     };
 
     let trie = XLMR_PRECOMPILED_TRIE.get_or_init(XlmrPrecompiledTrie::load);
-    let mut norm = Vec::with_capacity(valid_utf8.len() + 16);
-    trie.transform_str(&valid_utf8, &mut norm);
+    let mut sink = StackOrHeapSink::new();
+    trie.transform_into(&valid_utf8, &mut sink);
 
-    if norm.is_empty() {
+    let nb = sink.as_slice();
+    if nb.is_empty() {
         return;
     }
-
-    let nb = norm.as_slice();
     let nlen = nb.len();
     let mut i = 0usize;
     let mut stack_buf = [0u8; 256];
@@ -1670,7 +1921,8 @@ fn is_deepseek_kana_non_lm(cp: u32) -> bool {
     matches!(cp, 0x3040 | 0x3097 | 0x3098 | 0x309B | 0x309C | 0x30A0 | 0x30FB)
 }
 
-#[inline]
+#[cold]
+#[inline(never)]
 fn emit_deepseek_split2_subpieces<F>(sub: &[u8], on_piece: &mut F)
 where
     F: FnMut(&[u8]),
@@ -1852,6 +2104,20 @@ fn classify_cp(cp: u32) -> CpKind {
         return CpKind::PunctOrSymbol;
     }
 
+    // O(1) range fast-paths for CJK Unified Ideographs (`100%` of `0x4E00..=0x9FFF` are `Lo`)
+    // and Hiragana/Katakana (`0x3040..=0x30FF` with exact 9-codepoint exceptions), avoiding binary search!
+    if (0x4E00..=0x9FFF).contains(&cp) {
+        return CpKind::LetterNeutral;
+    }
+    if (0x3040..=0x30FF).contains(&cp) {
+        return match cp {
+            0x3099 | 0x309A => CpKind::Mark,
+            0x309B | 0x309C | 0x30A0 | 0x30FB => CpKind::PunctOrSymbol,
+            0x3040 | 0x3097 | 0x3098 => CpKind::OtherControl,
+            _ => CpKind::LetterNeutral,
+        };
+    }
+
     if cp == 0x0085 {
         return CpKind::Space;
     }
@@ -1893,6 +2159,48 @@ where
     let slash = mode.punct_absorbs_slash();
 
     while i < len {
+        // Hybrid SIMD ASCII-Span Fast-Forward:
+        // Whenever `bytes[i]` is ASCII and at least 16 pure-ASCII bytes follow, run `pretokenize_ascii_fast`
+        // directly up to a guaranteed regex-invariant boundary (`\n` before non-ws/non-`/` OR `[alnum]` before `' '`)!
+        if bytes[i] < 0x80 && len - i >= 16 {
+            let w0 = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+            let w1 = u64::from_le_bytes(bytes[i + 8..i + 16].try_into().unwrap());
+            if ((w0 | w1) & 0x8080_8080_8080_8080) == 0 {
+                let rel_non_ascii = 16 + first_non_ascii_offset_simd(&bytes[i + 16..]);
+                if rel_non_ascii == len - i {
+                    pretokenize_ascii_fast(&bytes[i..], mode, on_piece);
+                    return;
+                }
+                let limit = i + rel_non_ascii;
+                let mut safe_cut: Option<usize> = None;
+                if let Some(nl_rel) = memchr::memrchr(b'\n', &bytes[i + 4..limit - 1]) {
+                    let cand = i + 4 + nl_rel + 1;
+                    if !matches!(
+                        bytes[cand],
+                        b'\r' | b'\n' | b' ' | b'\t' | 0x0B | 0x0C | b'/'
+                    ) {
+                        safe_cut = Some(cand);
+                    }
+                }
+                if safe_cut.is_none() && mode != PretokMode::SuperBpeO200k {
+                    let mut k = limit - 1;
+                    let floor = i + 4;
+                    while k > floor {
+                        if bytes[k] == b' ' && bytes[k - 1].is_ascii_alphanumeric() {
+                            safe_cut = Some(k);
+                            break;
+                        }
+                        k -= 1;
+                    }
+                }
+                if let Some(cut) = safe_cut {
+                    pretokenize_ascii_fast(&bytes[i..cut], mode, on_piece);
+                    i = cut;
+                    continue;
+                }
+            }
+        }
+
         let (cp, w) = decode_utf8_at(bytes, i);
         let kind = classify_cp(cp);
 
@@ -2150,6 +2458,29 @@ fn scan_unicode_word_core(
     let mut seen_strict_lower = first_kind == CpKind::LetterLower;
 
     while i < len {
+        // Tight pure-ASCII letter inner loop inside mixed UTF-8 words (`"Vérification"`, `"identifiants"`)!
+        if !camel {
+            while i < len && bytes[i].is_ascii_alphabetic() {
+                if bytes[i].is_ascii_lowercase() {
+                    seen_strict_lower = true;
+                }
+                i += 1;
+            }
+        } else {
+            while i < len && bytes[i].is_ascii_alphabetic() {
+                let is_up = bytes[i].is_ascii_uppercase();
+                if seen_strict_lower && is_up {
+                    return (i, true);
+                }
+                if !is_up {
+                    seen_strict_lower = true;
+                }
+                i += 1;
+            }
+        }
+        if i >= len || bytes[i] < 0x80 {
+            break;
+        }
         let (c2, w2) = decode_utf8_at(bytes, i);
         let k2 = classify_cp(c2);
         if !is_word_cp_for_mode(c2, k2, mode) {

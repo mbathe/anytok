@@ -6,7 +6,7 @@ use anytok_core::{
     CostOptions, FitOptions, NormalizedPayload, audit_directory,
     bpe::{count_model_tokens_with_special, count_text_tokens, preload_all_exact_tables},
     compare, count, fit_json_payload, global_registry, is_exact_model as core_is_exact_model,
-    version as core_version, xray,
+    resolve_model_fast, version as core_version, xray,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -109,8 +109,7 @@ fn parse_payload_input(payload: &Bound<'_, PyAny>) -> PyResult<(NormalizedPayloa
 #[pyfunction]
 #[pyo3(signature = (text, model="openai/gpt-4o", special_tokens=false))]
 fn count_raw(py: Python<'_>, text: &str, model: &str, special_tokens: bool) -> PyResult<usize> {
-    let spec = global_registry()
-        .resolve(model)
+    let spec = resolve_model_fast(model)
         .ok_or_else(|| PyValueError::new_err(format!("Unknown model '{model}'")))?;
     let fam = spec.tokenizer;
     let can_id = spec.id.as_str();
@@ -132,8 +131,7 @@ fn count_batch(
     model: &str,
     special_tokens: bool,
 ) -> PyResult<Vec<usize>> {
-    let spec = global_registry()
-        .resolve(model)
+    let spec = resolve_model_fast(model)
         .ok_or_else(|| PyValueError::new_err(format!("Unknown model '{model}'")))?;
     let fam = spec.tokenizer;
     let can_id = spec.id.as_str();

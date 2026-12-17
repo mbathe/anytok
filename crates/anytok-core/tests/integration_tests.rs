@@ -435,6 +435,21 @@ fn test_real_file_tabs_spaces_nfkc_and_chunk_boundaries() {
         2
     );
 
+    // 8. v0.10.0 BGE-M3 exact `unicode-segmentation 1.13.3` + `<mask>` `lstrip: true`
+    assert_eq!(
+        count_text_tokens("\u{0340}\u{094d}\u{0926}", TokenizerFamily::XlmrUnigram),
+        3
+    );
+    assert_eq!(
+        count_model_tokens_with_special(
+            "a <mask>\n",
+            "BAAI/bge-m3",
+            "baai/bge-m3",
+            TokenizerFamily::XlmrUnigram
+        ),
+        3
+    );
+
     // - Full `added_tokens` Byte-Trie (`DeepSeek-V4` 1,283 tokens, `Qwen3-Coder` 26 tokens, `MiMo` 32 tokens)
     use anytok_core::{count_model_tokens_with_special, is_exact_model};
     for tok in [

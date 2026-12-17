@@ -6,7 +6,8 @@ use anytok_core::{
     CostOptions, FitOptions, NormalizedPayload, audit_directory,
     bpe::{count_model_tokens_with_special, count_text_tokens, preload_all_exact_tables},
     compare as core_compare, count as core_count, fit_json_payload, global_registry,
-    is_exact_model as core_is_exact_model, version as core_version, xray as core_xray,
+    is_exact_model as core_is_exact_model, resolve_model_fast, version as core_version,
+    xray as core_xray,
 };
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -67,8 +68,7 @@ pub fn version() -> String {
 #[napi]
 pub fn count_raw(text: String, model: Option<String>, special_tokens: Option<bool>) -> Result<u32> {
     let mid = model.as_deref().unwrap_or("openai/gpt-4o");
-    let spec = global_registry()
-        .resolve(mid)
+    let spec = resolve_model_fast(mid)
         .ok_or_else(|| Error::from_reason(format!("Unknown model '{mid}'")))?;
     let n = if special_tokens.unwrap_or(false) {
         count_model_tokens_with_special(&text, mid, &spec.id, spec.tokenizer)
@@ -86,8 +86,7 @@ pub fn count_batch(
     special_tokens: Option<bool>,
 ) -> Result<Vec<u32>> {
     let mid = model.as_deref().unwrap_or("openai/gpt-4o");
-    let spec = global_registry()
-        .resolve(mid)
+    let spec = resolve_model_fast(mid)
         .ok_or_else(|| Error::from_reason(format!("Unknown model '{mid}'")))?;
     let fam = spec.tokenizer;
     let can_id = spec.id.as_str();

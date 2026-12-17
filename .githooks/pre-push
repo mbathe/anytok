@@ -5,4 +5,8 @@ cargo test --workspace --quiet
 if command -v go >/dev/null 2>&1; then
   echo "[anytok pre-push] Running Go SDK & FFI panic-isolation test suite..."
   (cd sdks/go && go test ./...)
+  if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ] && command -v python3 >/dev/null 2>&1; then
+    echo "[anytok pre-push] Running strict <= +2.0% speed regression gate vs v0.8.0..."
+    python3 scripts/bench_vs_previous_release.py --baseline v0.8.0 --max-regression-pct 2.0 --runs 6
+  fi
 fi

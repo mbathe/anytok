@@ -80,7 +80,8 @@ def main():
             ("qwen/qwen4-max", f"{SWEEP}/Qwen__Qwen3.5-35B-A3B.json"),
             ("z-ai/glm-4.6", f"{SWEEP}/zai-org__GLM-4.6.json"),
             ("z-ai/glm-5", f"{SWEEP}/zai-org__GLM-5.json"),
-            ("BAAI/bge-m3", f"{SWEEP}/intfloat__multilingual-e5-small.json"),
+            ("BAAI/bge-m3", f"{SWEEP}/BAAI__bge-m3.json"),
+            ("intfloat/multilingual-e5-small", f"{SWEEP}/intfloat__multilingual-e5-small.json"),
         ]
         if tekken_list:
             extra.append(("mistralai/mistral-small-2603", tekken_list[0]))

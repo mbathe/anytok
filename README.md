@@ -24,7 +24,7 @@
 6. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` without ever orphaning a `tool_call` / `tool_result` pair (zero HTTP 400 errors).
 7. **Native Python (`PyO3` ABI3) & Node.js / Bun / TypeScript (`N-API`) SDKs** — Releases the Python GIL (`0.68 ms` vs `tiktoken` `46.0 ms` on 1 MB in Python — **67.6x faster**!) and runs natively in Node.js (`0.99 ms` / MB) and Bun (`0.48 ms` / MB) with full TypeScript `.d.ts` and PEP 561 `.pyi` typings plus multi-core `rayon` batch counting (`count_batch` / `countBatch`).
 8. **Built-in Model Context Protocol Server (`anytok mcp`)** — Zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit` directly to Claude Code, Claude Desktop, Cursor, Windsurf, Zed, Cline, and Antigravity.
-9. **5-Platform Turnkey Panic-Safe Go 1.27.4 SDK (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships `.llvmbc`-stripped static `libanytok.a` archives for Linux (x86_64 & ARM64), macOS (Apple Silicon & Intel), and **Windows (`x86_64`)** directly inside the Go module for zero-setup `go get github.com/mbathe/anytok/sdks/go@v0.9.0`, exposes `anytok.IsExactModel(model)` to distinguish exact open tokenizers from closed proprietary approximations, handles arbitrary/invalid UTF-8 bytes lossily (`U+FFFD`) without error (`0.00 ns` overhead on valid UTF-8), isolates every `extern "C"` boundary with `std::panic::catch_unwind`, and counts 1 MB in **`0.410 ms` (`2.55 GB/s`, `0 B/op`, `0 allocs/op`)**.
+9. **5-Platform Turnkey Panic-Safe Go 1.27.4 SDK (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships `.llvmbc`-stripped static `libanytok.a` archives for Linux (x86_64 & ARM64), macOS (Apple Silicon & Intel), and **Windows (`x86_64`)** directly inside the Go module for zero-setup `go get github.com/mbathe/anytok/sdks/go@v0.10.0`, exposes `anytok.IsExactModel(model)` and `anytok.CountRawImmutable` (`0.009 µs` = `9 ns` on 1,000,000+ token immutable Go strings; `0.25–0.56 µs` on byte-verified 2 KB prompts), handles arbitrary/invalid UTF-8 bytes lossily (`U+FFFD`) without error, isolates every `extern "C"` boundary with `std::panic::catch_unwind`, and enforces an automated `<= +2.0%` performance regression gate (`scripts/bench_vs_previous_release.py`).
 
 ---
 
@@ -180,7 +180,7 @@ cargo build --release -p anytok-cli
 
 ```bash
 # Install prebuilt Linux x86_64 ABI3 wheel directly from GitHub Releases (or build locally via `maturin develop --release`)
-pip install https://github.com/mbathe/anytok/releases/download/v0.9.0/anytok-0.9.0-cp38-abi3-manylinux_2_34_x86_64.whl
+pip install https://github.com/mbathe/anytok/releases/download/v0.10.0/anytok-0.10.0-cp38-abi3-manylinux_2_34_x86_64.whl
 ```
 
 ```python
@@ -203,7 +203,7 @@ audit = anytok.audit(".")
 
 ```bash
 # Install directly from GitHub Releases (includes native N-API addon + TypeScript .d.ts)
-npm install https://github.com/mbathe/anytok/releases/download/v0.9.0/anytok-0.9.0.tgz
+npm install https://github.com/mbathe/anytok/releases/download/v0.10.0/anytok-0.10.0.tgz
 ```
 
 ```ts
@@ -223,7 +223,7 @@ const trimmed = fit(payload, { model: "openai/gpt-4o", maxInputTokens: 4000 });
 Installable directly via `go get` on **Linux (Intel/AMD & ARM64)**, **macOS (Apple Silicon & Intel)**, and **Windows (`amd64`)** with zero external build steps (`libanytok.a` is embedded inside `sdks/go/prebuilt/{linux_amd64,linux_arm64,darwin_arm64,darwin_amd64,windows_amd64}/`, invalid UTF-8 byte sequences are decoded lossily via `U+FFFD` without error, and every C-ABI entrypoint is wrapped in `std::panic::catch_unwind`):
 
 ```bash
-go get github.com/mbathe/anytok/sdks/go@v0.9.0
+go get github.com/mbathe/anytok/sdks/go@v0.10.0
 ```
 
 ```go
@@ -238,11 +238,13 @@ func main() {
 	// Zero C.CString heap allocation — borrows Go string/slice memory directly!
 	exact := anytok.IsExactModel("deepseek/deepseek-v4-flash") // true (false for Claude/Gemini/Nova/Grok-4)
 	tokens, _ := anytok.CountRaw("pub fn main() {}", "deepseek/deepseek-v4-flash")
+	// Sub-microsecond O(1) lock-free memoization (~9 ns / call even on 1,000,000-token immutable Go strings!)
+	fast1M, _ := anytok.CountRawImmutable(largeSystemPrompt, "deepseek/deepseek-v4-flash")
 	fromBytes, _ := anytok.CountRawBytes([]byte("raw bytes (even non-UTF-8 safe)"), "BAAI/bge-m3")
 	withSpecial, _ := anytok.CountRawSpecial("<think>step 1</think>｜DSML｜", "deepseek/deepseek-v4-flash")
 	batch, _ := anytok.CountBatch([]string{"doc 1", "doc 2"}, "BAAI/bge-m3")
 	res, _ := anytok.Count(payloadJSON, anytok.CountOptions{Model: "openai/gpt-5.4", OutputTokens: 500})
-	fmt.Println(exact, tokens, fromBytes, withSpecial, batch, res.InputTokens, res.Cost.TotalCostUSD)
+	fmt.Println(exact, tokens, fast1M, fromBytes, withSpecial, batch, res.InputTokens, res.Cost.TotalCostUSD)
 }
 ```
 

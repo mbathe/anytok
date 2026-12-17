@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-cli"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anytok-core",
  "rayon",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "memchr",
  "miniz_oxide",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-ffi"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anytok-core",
  "rayon",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-node"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anytok-core",
  "napi",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "anytok-py"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anytok-core",
  "pyo3",
@@ -596,9 +596,9 @@ dependencies = [
 
 [[package]]
 name = "unicode-segmentation"
-version = "1.14.0"
+version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
+checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
 name = "unindent"

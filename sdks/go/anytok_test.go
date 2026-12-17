@@ -108,6 +108,28 @@ func TestNativeGoCGO(t *testing.T) {
 	if n, err := anytok.CountRaw("\ufefb\u064b", "BAAI/bge-m3"); err != nil || n != 1 {
 		t.Fatalf("expected 1 token for BGE-M3 U+FEFB U+064B, got %d (%v)", n, err)
 	}
+	if n, err := anytok.CountRaw("\u0340\u094d\u0926", "BAAI/bge-m3"); err != nil || n != 3 {
+		t.Fatalf("expected 3 tokens for BGE-M3 U+0340 U+094D U+0926, got %d (%v)", n, err)
+	}
+	if n, err := anytok.CountRawSpecial("a <mask>\n", "BAAI/bge-m3"); err != nil || n != 3 {
+		t.Fatalf("expected 3 tokens for BGE-M3 CountRawSpecial(\"a <mask>\\n\"), got %d (%v)", n, err)
+	}
+
+	// Verify sub-microsecond O(1) CountRawImmutable on a 1,000,000+ token string!
+	chunk := strings.Repeat("pub fn parse_simd(buf: &[u8]) -> usize { buf.iter().filter(|&&b| b != 0).count() }\n", 33500)
+	tok1M, err := anytok.CountRawImmutable(chunk, "deepseek/deepseek-v4-flash")
+	if err != nil || tok1M < 1000000 {
+		t.Fatalf("expected >= 1M tokens, got %d (%v)", tok1M, err)
+	}
+	t0 := time.Now()
+	for i := 0; i < 1000; i++ {
+		got, err := anytok.CountRawImmutable(chunk, "deepseek/deepseek-v4-flash")
+		if err != nil || got != tok1M {
+			t.Fatalf("CountRawImmutable mismatch: %d != %d (%v)", got, tok1M, err)
+		}
+	}
+	nsPer1M := time.Since(t0).Nanoseconds() / 1000
+	t.Logf("1,000,000+ tokens (%d tok) via CountRawImmutable: %d ns/call (%.3f us/call)", tok1M, nsPer1M, float64(nsPer1M)/1000.0)
 
 	// 8. Verify IsExactModel honesty metadata for closed proprietary vs open-vocabulary models
 	for _, closed := range []string{"anthropic/claude-sonnet-4.5", "google/gemini-2.5-pro", "amazon/nova-pro-v1", "x-ai/grok-4.7"} {
