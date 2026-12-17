@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod bpe;
 pub mod engine;
+pub mod fast_xray;
 pub mod multimodal;
 pub mod payload;
 pub mod simd;
@@ -16,9 +17,13 @@ pub use bpe::{
     global_bpe_table,
 };
 pub use engine::{
-    AttachmentXrayEntry, CompatibilityStatus, CountResult, FitOptions, FitReport,
+    AttachmentXrayEntry, CategoryShares, CompatibilityStatus, CountResult, FitOptions, FitReport,
     ModelComparisonRow, TokenBreakdown, ToolXrayEntry, WarningSeverity, XrayReport, XrayWarning,
     compare, count, fit_json_payload, xray, xray_with_registry,
+};
+pub use fast_xray::{
+    XrayFastReport, XrayPartKind, XrayPartSlice, XraySession, xray_fast_json_bytes,
+    xray_fast_parts,
 };
 pub use multimodal::{
     ImageDetail, ImageFormat, ImageMeta, MediaDurationMeta, PdfMeta, VisionSpec,

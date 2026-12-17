@@ -29,15 +29,67 @@ pub struct CountResult {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TokenBreakdown {
+    pub instructions_tokens: usize,
     pub system_tokens: usize,
     pub tools_tokens: usize,
+    pub messages_total_tokens: usize,
+    pub user_messages_tokens: usize,
+    pub last_user_tokens: usize,
+    pub assistant_messages_tokens: usize,
+    pub reasoning_tokens: usize,
+    pub tool_calls_tokens: usize,
+    pub tool_results_tokens: usize,
+    pub history_tokens: usize,
+    pub media_total_tokens: usize,
     pub image_tokens: usize,
     pub pdf_tokens: usize,
     pub audio_video_tokens: usize,
-    pub history_tokens: usize,
-    pub last_user_tokens: usize,
     pub structured_output_tokens: usize,
     pub framing_overhead_tokens: usize,
+    pub message_count: usize,
+    pub tool_count: usize,
+    pub tool_call_count: usize,
+    pub tool_result_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct CategoryShares {
+    pub instructions_pct: f64,
+    pub tools_pct: f64,
+    pub messages_total_pct: f64,
+    pub user_messages_pct: f64,
+    pub last_user_pct: f64,
+    pub assistant_messages_pct: f64,
+    pub reasoning_pct: f64,
+    pub tool_calls_pct: f64,
+    pub tool_results_pct: f64,
+    pub media_pct: f64,
+    pub structured_output_pct: f64,
+    pub framing_overhead_pct: f64,
+}
+
+impl TokenBreakdown {
+    #[inline]
+    pub fn compute_shares(&self, total_input_tokens: usize) -> CategoryShares {
+        if total_input_tokens == 0 {
+            return CategoryShares::default();
+        }
+        let inv = 100.0 / (total_input_tokens as f64);
+        CategoryShares {
+            instructions_pct: (self.instructions_tokens as f64) * inv,
+            tools_pct: (self.tools_tokens as f64) * inv,
+            messages_total_pct: (self.messages_total_tokens as f64) * inv,
+            user_messages_pct: (self.user_messages_tokens as f64) * inv,
+            last_user_pct: (self.last_user_tokens as f64) * inv,
+            assistant_messages_pct: (self.assistant_messages_tokens as f64) * inv,
+            reasoning_pct: (self.reasoning_tokens as f64) * inv,
+            tool_calls_pct: (self.tool_calls_tokens as f64) * inv,
+            tool_results_pct: (self.tool_results_tokens as f64) * inv,
+            media_pct: (self.media_total_tokens as f64) * inv,
+            structured_output_pct: (self.structured_output_tokens as f64) * inv,
+            framing_overhead_pct: (self.framing_overhead_tokens as f64) * inv,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +129,7 @@ pub struct XrayWarning {
 pub struct XrayReport {
     pub summary: CountResult,
     pub breakdown: TokenBreakdown,
+    pub shares: CategoryShares,
     pub tool_ranking: Vec<ToolXrayEntry>,
     pub attachments: Vec<AttachmentXrayEntry>,
     pub warnings: Vec<XrayWarning>,
@@ -149,11 +202,15 @@ pub fn xray_with_registry(
     // 1. Base conversation framing overhead
     breakdown.framing_overhead_tokens += spec.chat_overhead.base_tokens;
 
-    // 2. System prompt parts + Cache-buster SIMD lint
+    // 2. System prompt / instructions parts + Cache-buster SIMD lint
     if !payload.system_parts.is_empty() {
         breakdown.framing_overhead_tokens += spec.chat_overhead.per_message_tokens;
         for part in &payload.system_parts {
             if let NormalizedPart::Text {
+                text,
+                cache_control,
+            }
+            | NormalizedPart::Reasoning {
                 text,
                 cache_control,
             } = part
@@ -180,9 +237,11 @@ pub fn xray_with_registry(
                 }
             }
         }
+        breakdown.instructions_tokens = breakdown.system_tokens;
     }
 
     // 3. Tools & MCP Schema Overhead (parallelized with Rayon when >= 8 tools)
+    breakdown.tool_count = payload.tools.len();
     let mut tool_ranking = Vec::with_capacity(payload.tools.len());
     if !payload.tools.is_empty() {
         breakdown.tools_tokens += spec.tools_overhead.activation_tokens;
@@ -222,7 +281,8 @@ pub fn xray_with_registry(
             spec.tools_overhead.structured_output_base_tokens + score_schema_stats(so, spec, fam);
     }
 
-    // 5. Messages (History vs Last User Turn + Multimodal Attachments)
+    // 5. Messages (User / Assistant / Reasoning / ToolCalls / ToolResults + Multimodal Attachments)
+    breakdown.message_count = payload.messages.len();
     let last_user_idx = payload
         .messages
         .iter()
@@ -242,11 +302,40 @@ pub fn xray_with_registry(
                     cache_control,
                 } => {
                     let t = count_text_tokens(text, fam);
-                    if is_last_user {
-                        breakdown.last_user_tokens += t;
-                    } else {
-                        breakdown.history_tokens += t;
+                    match msg.role {
+                        MessageRole::User => {
+                            breakdown.user_messages_tokens += t;
+                            if is_last_user {
+                                breakdown.last_user_tokens += t;
+                            } else {
+                                breakdown.history_tokens += t;
+                            }
+                        }
+                        MessageRole::Assistant => {
+                            breakdown.assistant_messages_tokens += t;
+                            breakdown.history_tokens += t;
+                        }
+                        MessageRole::Tool => {
+                            breakdown.tool_results_tokens += t;
+                            breakdown.tool_result_count += 1;
+                            breakdown.history_tokens += t;
+                        }
+                        MessageRole::System => {
+                            breakdown.system_tokens += t;
+                            breakdown.instructions_tokens = breakdown.system_tokens;
+                        }
                     }
+                    if *cache_control {
+                        explicit_cached_tokens += t;
+                    }
+                }
+                NormalizedPart::Reasoning {
+                    text,
+                    cache_control,
+                } => {
+                    let t = count_text_tokens(text, fam);
+                    breakdown.reasoning_tokens += t;
+                    breakdown.history_tokens += t;
                     if *cache_control {
                         explicit_cached_tokens += t;
                     }
@@ -260,6 +349,8 @@ pub fn xray_with_registry(
                     let t = count_text_tokens(id, fam)
                         + count_text_tokens(name, fam)
                         + count_text_tokens(arguments_json, fam);
+                    breakdown.tool_calls_tokens += t;
+                    breakdown.tool_call_count += 1;
                     breakdown.history_tokens += t;
                 }
                 NormalizedPart::ToolResult {
@@ -269,6 +360,8 @@ pub fn xray_with_registry(
                     breakdown.framing_overhead_tokens += spec.chat_overhead.tool_result_tokens;
                     let t =
                         count_text_tokens(tool_call_id, fam) + count_text_tokens(content_text, fam);
+                    breakdown.tool_results_tokens += t;
+                    breakdown.tool_result_count += 1;
                     breakdown.history_tokens += t;
                 }
                 NormalizedPart::Image {
@@ -386,15 +479,23 @@ pub fn xray_with_registry(
         }
     }
 
+    breakdown.instructions_tokens = breakdown.system_tokens;
+    breakdown.messages_total_tokens = breakdown.user_messages_tokens
+        + breakdown.assistant_messages_tokens
+        + breakdown.reasoning_tokens
+        + breakdown.tool_calls_tokens
+        + breakdown.tool_results_tokens;
+    breakdown.media_total_tokens =
+        breakdown.image_tokens + breakdown.pdf_tokens + breakdown.audio_video_tokens;
+
     let total_input_tokens = breakdown.system_tokens
         + breakdown.tools_tokens
-        + breakdown.image_tokens
-        + breakdown.pdf_tokens
-        + breakdown.audio_video_tokens
-        + breakdown.history_tokens
-        + breakdown.last_user_tokens
+        + breakdown.media_total_tokens
+        + breakdown.messages_total_tokens
         + breakdown.structured_output_tokens
         + breakdown.framing_overhead_tokens;
+
+    let shares = breakdown.compute_shares(total_input_tokens);
 
     // Update tool percentage shares
     if total_input_tokens > 0 {
@@ -486,6 +587,7 @@ pub fn xray_with_registry(
     Ok(XrayReport {
         summary,
         breakdown,
+        shares,
         tool_ranking,
         attachments,
         warnings,

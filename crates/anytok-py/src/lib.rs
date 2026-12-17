@@ -3,10 +3,11 @@
 use std::path::Path;
 
 use anytok_core::{
-    CostOptions, FitOptions, NormalizedPayload, audit_directory,
+    CostOptions, FitOptions, ImageDetail, NormalizedPayload, XraySession as CoreXraySession,
+    audit_directory,
     bpe::{count_model_tokens_with_special, count_text_tokens, preload_all_exact_tables},
     compare, count, fit_json_payload, global_registry, is_exact_model as core_is_exact_model,
-    resolve_model_fast, version as core_version, xray,
+    resolve_model_fast, version as core_version, xray, xray_fast_json_bytes,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -294,6 +295,157 @@ fn list_models<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
     value_to_py(py, &val)
 }
 
+/// Zero-DOM streaming JSON X-Ray returning granular token counts and `%` shares (`instructions`, `tools`,
+/// `user_messages`, `last_user`, `assistant_messages`, `reasoning`, `tool_calls`, `tool_results`, `media`, `framing_overhead`).
+#[pyfunction]
+#[pyo3(signature = (payload_json, model=None, output_tokens=0, batch_mode=false))]
+fn xray_fast<'py>(
+    py: Python<'py>,
+    payload_json: &str,
+    model: Option<&str>,
+    output_tokens: usize,
+    batch_mode: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let opts = CostOptions {
+        expected_output_tokens: output_tokens,
+        batch_mode,
+        ..CostOptions::default()
+    };
+    let rep = py
+        .allow_threads(|| xray_fast_json_bytes(payload_json.as_bytes(), model, opts))
+        .map_err(PyValueError::new_err)?;
+    let val = serde_json::to_value(rep).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    value_to_py(py, &val)
+}
+
+/// Incremental nanosecond 1,000,000+ token context X-Ray session (`100%` exact, `0%` collision risk).
+#[pyclass]
+struct XraySession {
+    inner: CoreXraySession,
+}
+
+#[pymethods]
+impl XraySession {
+    #[new]
+    #[pyo3(signature = (model="openai/gpt-4o"))]
+    fn new(model: &str) -> PyResult<Self> {
+        let inner = CoreXraySession::new(model).map_err(PyValueError::new_err)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn model_id(&self) -> &str {
+        self.inner.model_id()
+    }
+
+    #[getter]
+    fn is_exact_tokenizer(&self) -> bool {
+        self.inner.is_exact_tokenizer()
+    }
+
+    fn set_instructions(&mut self, instructions: &str) {
+        self.inner.set_instructions(instructions);
+    }
+
+    fn add_instructions(&mut self, instructions: &str) {
+        self.inner.add_instructions(instructions);
+    }
+
+    fn clear_tools(&mut self) {
+        self.inner.clear_tools();
+    }
+
+    #[pyo3(signature = (name, description="", property_count=0, enum_items=0, schema_fragments=None))]
+    fn add_tool(
+        &mut self,
+        name: &str,
+        description: &str,
+        property_count: usize,
+        enum_items: usize,
+        schema_fragments: Option<Vec<String>>,
+    ) -> usize {
+        let frags = schema_fragments.unwrap_or_default();
+        let refs: Vec<&str> = frags.iter().map(String::as_str).collect();
+        self.inner
+            .add_tool(name, description, property_count, enum_items, &refs)
+    }
+
+    fn add_tools_json(&mut self, tools_json: &str) -> PyResult<usize> {
+        self.inner
+            .add_tools_json(tools_json)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn append_user(&mut self, text: &str) -> usize {
+        self.inner.append_user(text)
+    }
+
+    fn append_assistant(&mut self, text: &str) -> usize {
+        self.inner.append_assistant(text)
+    }
+
+    fn append_reasoning(&mut self, thinking_text: &str) -> usize {
+        self.inner.append_reasoning(thinking_text)
+    }
+
+    #[pyo3(signature = (id, name, arguments_json="{}"))]
+    fn append_tool_call(&mut self, id: &str, name: &str, arguments_json: &str) -> usize {
+        self.inner.append_tool_call(id, name, arguments_json)
+    }
+
+    fn append_tool_result(&mut self, tool_call_id: &str, content_text: &str) -> usize {
+        self.inner.append_tool_result(tool_call_id, content_text)
+    }
+
+    #[pyo3(signature = (width, height, detail="auto"))]
+    fn append_image(&mut self, width: u32, height: u32, detail: &str) -> usize {
+        let det = match detail {
+            "low" => ImageDetail::Low,
+            "high" => ImageDetail::High,
+            _ => ImageDetail::Auto,
+        };
+        self.inner.append_image(width, height, det)
+    }
+
+    fn append_pdf_pages(&mut self, pages: u32) -> usize {
+        self.inner.append_pdf_pages(pages)
+    }
+
+    fn pop_last(&mut self) -> bool {
+        self.inner.pop_last()
+    }
+
+    fn trim_oldest_to_fit(&mut self, max_input_tokens: usize) -> usize {
+        self.inner.trim_oldest_to_fit(max_input_tokens)
+    }
+
+    fn total_input_tokens(&self) -> usize {
+        self.inner.total_input_tokens()
+    }
+
+    #[pyo3(signature = (output_tokens=0, batch_mode=false))]
+    fn report<'py>(
+        &self,
+        py: Python<'py>,
+        output_tokens: usize,
+        batch_mode: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let rep = self.inner.report(CostOptions {
+            expected_output_tokens: output_tokens,
+            batch_mode,
+            ..CostOptions::default()
+        });
+        let val = serde_json::to_value(rep).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        value_to_py(py, &val)
+    }
+
+    fn top_tools<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let val = serde_json::to_value(self.inner.top_tools())
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        value_to_py(py, &val)
+    }
+}
+
 #[pyfunction]
 fn version() -> &'static str {
     core_version()
@@ -308,6 +460,8 @@ fn _anytok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_exact_model, m)?)?;
     m.add_function(wrap_pyfunction!(py_count, m)?)?;
     m.add_function(wrap_pyfunction!(py_xray, m)?)?;
+    m.add_function(wrap_pyfunction!(xray_fast, m)?)?;
+    m.add_class::<XraySession>()?;
     m.add_function(wrap_pyfunction!(py_compare, m)?)?;
     m.add_function(wrap_pyfunction!(audit, m)?)?;
     m.add_function(wrap_pyfunction!(fit, m)?)?;

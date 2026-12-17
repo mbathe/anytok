@@ -433,19 +433,23 @@ fn cmd_xray(args: &[String]) -> Result<(), String> {
 
     println!("  {BOLD}CONTEXT BREAKDOWN{RESET}");
     let rows = [
-        ("System Prompt", b.system_tokens, CYAN),
+        ("Instructions (System)", b.instructions_tokens, CYAN),
         ("Tools & MCP Schemas", b.tools_tokens, MAGENTA),
+        ("User Messages", b.user_messages_tokens, GREEN),
+        ("  - Last User Turn", b.last_user_tokens, DIM),
+        ("Assistant Messages", b.assistant_messages_tokens, GREEN),
+        ("Reasoning / Thinking", b.reasoning_tokens, CYAN),
+        ("Tool Calls", b.tool_calls_tokens, MAGENTA),
+        ("Tool Results", b.tool_results_tokens, YELLOW),
         ("Images (Vision)", b.image_tokens, YELLOW),
         ("PDF Documents", b.pdf_tokens, BLUE),
         ("Audio / Video", b.audio_video_tokens, BLUE),
-        ("Conversation History", b.history_tokens, GREEN),
-        ("Last User Message", b.last_user_tokens, GREEN),
         ("Structured Output", b.structured_output_tokens, CYAN),
         ("Framing Overhead", b.framing_overhead_tokens, DIM),
     ];
 
     for (label, tok, color) in rows {
-        if tok == 0 && !matches!(label, "System Prompt" | "Tools & MCP Schemas" | "Last User Message") {
+        if tok == 0 && !matches!(label, "Instructions (System)" | "Tools & MCP Schemas" | "User Messages") {
             continue;
         }
         let ratio = tok as f64 / total as f64;

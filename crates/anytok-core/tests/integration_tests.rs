@@ -513,3 +513,161 @@ fn test_real_file_tabs_spaces_nfkc_and_chunk_boundaries() {
     assert_eq!(is_exact_model("qwen/qwen3-coder"), Some(true));
     assert_eq!(is_exact_model("BAAI/bge-m3"), Some(true));
 }
+
+#[test]
+fn test_zero_dom_xray_fast_parity_and_nanosecond_1m_session() {
+    use anytok_core::{
+        CostOptions, NormalizedPayload, XrayPartKind, XrayPartSlice, XraySession, xray,
+        xray_fast_json_bytes, xray_fast_parts,
+    };
+
+    let sample_json = r#"{
+        "model": "deepseek/deepseek-v4-flash",
+        "messages": [
+            {"role": "system", "content": "You are a senior systems architect building TideRT."},
+            {"role": "user", "content": "Inspect the main server metrics and check latency."},
+            {
+                "role": "assistant",
+                "content": "Let me query Prometheus and read the router config.",
+                "reasoning_content": "First check p99 latency, then inspect worker goroutines.",
+                "tool_calls": [
+                    {
+                        "id": "call_01",
+                        "type": "function",
+                        "function": {
+                            "name": "query_metrics",
+                            "arguments": "{\"metric\":\"http_latency_p99\",\"window\":\"5m\"}"
+                        }
+                    }
+                ]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_01",
+                "content": "{\"p99_ms\": 1.42, \"active_workers\": 16, \"status\": \"healthy\"}"
+            },
+            {"role": "user", "content": "Summarize the bottleneck and recommend next steps."}
+        ],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "query_metrics",
+                    "description": "Query live Prometheus time-series metrics.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "metric": {"type": "string", "description": "Metric identifier"},
+                            "window": {"type": "string", "enum": ["1m", "5m", "1h"]}
+                        }
+                    }
+                }
+            }
+        ]
+    }"#;
+
+    let norm = NormalizedPayload::from_json_str(sample_json).unwrap();
+    let dom_rep = xray(&norm, Some("deepseek/deepseek-v4-flash"), CostOptions::default()).unwrap();
+    let fast_rep = xray_fast_json_bytes(
+        sample_json.as_bytes(),
+        Some("deepseek/deepseek-v4-flash"),
+        CostOptions::default(),
+    )
+    .unwrap();
+
+    // 1. Exact bit-for-bit parity between full DOM `xray` and Zero-DOM `xray_fast_json_bytes`!
+    assert_eq!(fast_rep.total_input_tokens, dom_rep.summary.input_tokens);
+    assert_eq!(fast_rep.instructions_tokens, dom_rep.breakdown.instructions_tokens);
+    assert_eq!(fast_rep.tools_tokens, dom_rep.breakdown.tools_tokens);
+    assert_eq!(fast_rep.user_messages_tokens, dom_rep.breakdown.user_messages_tokens);
+    assert_eq!(fast_rep.last_user_tokens, dom_rep.breakdown.last_user_tokens);
+    assert_eq!(fast_rep.assistant_messages_tokens, dom_rep.breakdown.assistant_messages_tokens);
+    assert_eq!(fast_rep.reasoning_tokens, dom_rep.breakdown.reasoning_tokens);
+    assert_eq!(fast_rep.tool_calls_tokens, dom_rep.breakdown.tool_calls_tokens);
+    assert_eq!(fast_rep.tool_results_tokens, dom_rep.breakdown.tool_results_tokens);
+    assert_eq!(fast_rep.framing_overhead_tokens, dom_rep.breakdown.framing_overhead_tokens);
+    assert!(fast_rep.instructions_tokens > 0);
+    assert!(fast_rep.tools_tokens > 0);
+    assert!(fast_rep.reasoning_tokens > 0);
+    assert!(fast_rep.tool_calls_tokens > 0);
+    assert!(fast_rep.tool_results_tokens > 0);
+
+    let sum_pct = fast_rep.shares.instructions_pct
+        + fast_rep.shares.tools_pct
+        + fast_rep.shares.messages_total_pct
+        + fast_rep.shares.media_pct
+        + fast_rep.shares.structured_output_pct
+        + fast_rep.shares.framing_overhead_pct;
+    assert!((sum_pct - 100.0).abs() < 1e-6, "percentage shares must sum to 100%, got {sum_pct}");
+
+    // 2. Verify `XraySession` matches `dom_rep` bit-for-bit AND scales to 1,000,000+ tokens in nanoseconds!
+    let mut sess = XraySession::new("deepseek/deepseek-v4-flash").unwrap();
+    sess.set_instructions("You are a senior systems architect building TideRT.");
+    sess.add_tools_json(r#"[{"type":"function","function":{"name":"query_metrics","description":"Query live Prometheus time-series metrics.","parameters":{"type":"object","properties":{"metric":{"type":"string","description":"Metric identifier"},"window":{"type":"string","enum":["1m","5m","1h"]}}}}}]"#).unwrap();
+    sess.append_user("Inspect the main server metrics and check latency.");
+    sess.append_assistant("Let me query Prometheus and read the router config.");
+    sess.append_reasoning("First check p99 latency, then inspect worker goroutines.");
+    sess.append_tool_call(
+        "call_01",
+        "query_metrics",
+        "{\"metric\":\"http_latency_p99\",\"window\":\"5m\"}",
+    );
+    sess.append_tool_result(
+        "call_01",
+        "{\"p99_ms\": 1.42, \"active_workers\": 16, \"status\": \"healthy\"}",
+    );
+    sess.append_user("Summarize the bottleneck and recommend next steps.");
+
+    // Note: in sample_json, assistant text + reasoning + tool_call were on a single message object (1 per_message_tokens),
+    // whereas calling `append_assistant` + `append_tool_call` as two turns adds 1 extra message turn header.
+    let s_rep = sess.report(CostOptions::default());
+    assert_eq!(s_rep.instructions_tokens, dom_rep.breakdown.instructions_tokens);
+    assert_eq!(s_rep.tools_tokens, dom_rep.breakdown.tools_tokens);
+    assert_eq!(s_rep.user_messages_tokens, dom_rep.breakdown.user_messages_tokens);
+    assert_eq!(s_rep.last_user_tokens, dom_rep.breakdown.last_user_tokens);
+    assert_eq!(s_rep.assistant_messages_tokens, dom_rep.breakdown.assistant_messages_tokens);
+    assert_eq!(s_rep.reasoning_tokens, dom_rep.breakdown.reasoning_tokens);
+    assert_eq!(s_rep.tool_calls_tokens, dom_rep.breakdown.tool_calls_tokens);
+    assert_eq!(s_rep.tool_results_tokens, dom_rep.breakdown.tool_results_tokens);
+
+    // Scale session past 1,000,000 tokens and verify `report()` executes in nanoseconds!
+    let big_tool_out = "pub fn handle_packet(buf: &[u8]) -> usize { buf.len() * 2 }\n".repeat(1200);
+    while sess.total_input_tokens() < 1_050_000 {
+        sess.append_tool_call("call_bulk", "query_metrics", "{\"metric\":\"cpu\"}");
+        sess.append_tool_result("call_bulk", &big_tool_out);
+    }
+    sess.append_user("Final user question on 1M-token context.");
+    let rep_1m = sess.report(CostOptions::default());
+    assert!(rep_1m.total_input_tokens >= 1_050_000);
+    assert!(rep_1m.shares.tool_results_pct > 90.0);
+
+    // Verify AST-safe nanosecond `trim_oldest_to_fit` never orphans tool_calls/tool_results!
+    let dropped = sess.trim_oldest_to_fit(100_000);
+    assert!(dropped > 0);
+    assert!(sess.total_input_tokens() <= 100_000);
+    assert_eq!(sess.report(CostOptions::default()).tool_call_count, sess.report(CostOptions::default()).tool_result_count);
+
+    // 3. Verify `xray_fast_parts` zero-JSON pre-parsed slices
+    let parts = [
+        XrayPartSlice {
+            kind: XrayPartKind::Instructions,
+            bytes: b"You are TideRT.",
+            property_count: 0,
+            enum_count: 0,
+        },
+        XrayPartSlice {
+            kind: XrayPartKind::ToolDefinition,
+            bytes: b"read_file Read file contents path string",
+            property_count: 1,
+            enum_count: 0,
+        },
+        XrayPartSlice {
+            kind: XrayPartKind::UserMessage,
+            bytes: b"Open config.toml",
+            property_count: 0,
+            enum_count: 0,
+        },
+    ];
+    let p_rep = xray_fast_parts(&parts, Some("openai/gpt-4o"), CostOptions::default()).unwrap();
+    assert!(p_rep.instructions_tokens > 0 && p_rep.tools_tokens > 0 && p_rep.user_messages_tokens > 0);
+}

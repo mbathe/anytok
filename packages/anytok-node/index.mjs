@@ -9,6 +9,8 @@ export const {
   countBatch,
   count,
   xray,
+  xrayFast,
+  XraySession,
   compare,
   audit,
   fit,

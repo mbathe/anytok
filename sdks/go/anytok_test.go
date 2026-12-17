@@ -182,6 +182,104 @@ func TestNativeGoCGO(t *testing.T) {
 	if err != nil || len(models) < 809 {
 		t.Fatalf("ListModels failed: %v / len=%d", err, len(models))
 	}
+
+	// 9. Verify Zero-DOM XrayFast, XrayParts, and Nanosecond 1,000,000+ Token Session breakdown!
+	reqJSON := `{
+		"model": "deepseek/deepseek-v4-flash",
+		"messages": [
+			{"role": "system", "content": "You are TideRT orchestrator. Follow strict JSON tool schemas."},
+			{"role": "user", "content": "Analyze cluster CPU and memory usage."},
+			{
+				"role": "assistant",
+				"content": "Querying telemetry now.",
+				"reasoning_content": "Check node_exporter metrics across 16 shards.",
+				"tool_calls": [{"id": "tc_1", "type": "function", "function": {"name": "get_metrics", "arguments": "{\"shard\":1}"}}]
+			},
+			{"role": "tool", "tool_call_id": "tc_1", "content": "{\"cpu\":0.42,\"mem_gb\":12.4}"},
+			{"role": "user", "content": "Give me a concise summary."}
+		],
+		"tools": [{
+			"type": "function",
+			"function": {
+				"name": "get_metrics",
+				"description": "Fetch live node telemetry.",
+				"parameters": {"type": "object", "properties": {"shard": {"type": "integer", "description": "Shard ID"}}}
+			}
+		}]
+	}`
+	xf, err := anytok.XrayFast(reqJSON, anytok.CountOptions{Model: "deepseek/deepseek-v4-flash", OutputTokens: 256})
+	if err != nil {
+		t.Fatalf("XrayFast failed: %v", err)
+	}
+	if xf.InstructionsTokens == 0 || xf.ToolsTokens == 0 || xf.UserMessagesTokens == 0 ||
+		xf.AssistantMessagesTokens == 0 || xf.ReasoningTokens == 0 || xf.ToolCallsTokens == 0 || xf.ToolResultsTokens == 0 {
+		t.Fatalf("expected non-zero granular XrayFast breakdown, got %+v", xf)
+	}
+	sumShares := xf.Shares.InstructionsPct + xf.Shares.ToolsPct + xf.Shares.MessagesTotalPct +
+		xf.Shares.MediaPct + xf.Shares.StructuredOutputPct + xf.Shares.FramingOverheadPct
+	if sumShares < 99.99 || sumShares > 100.01 {
+		t.Fatalf("expected shares to sum to 100%%, got %.4f (%+v)", sumShares, xf.Shares)
+	}
+
+	// Build a 1,000,000+ token multi-turn Agent Session and measure nanosecond Xray() breakdown!
+	sess, err := anytok.NewSession("deepseek/deepseek-v4-flash")
+	if err != nil {
+		t.Fatalf("NewSession failed: %v", err)
+	}
+	if _, err := sess.SetInstructions(strings.Repeat("System architecture rule: enforce strict token budgets. ", 450)); err != nil {
+		t.Fatal(err)
+	}
+	for toolIdx := 0; toolIdx < 20; toolIdx++ {
+		if _, err := sess.AddTool(
+			"mcp_tool_search",
+			"Search indexed repository files and symbols with regex filters.",
+			5,
+			3,
+			"query", "string", "path", "limit", "integer",
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _ = sess.AppendUser("Audit the full monorepo for latency bottlenecks.")
+	_, _ = sess.AppendReasoning("Scanning 40 crates and 16 worker pools in parallel.")
+	bigToolPayload := strings.Repeat("pub fn dispatch_worker(id: usize, buf: &[u8]) -> usize { buf.len() ^ id }\n", 1800)
+	for sess.TotalInputTokens() < 1_050_000 {
+		_, _ = sess.AppendToolCall("call_99", "mcp_tool_search", `{"query":"dispatch_worker","limit":50}`)
+		_, _ = sess.AppendToolResult("call_99", bigToolPayload)
+	}
+	_, _ = sess.AppendAssistant("Completed full scan across all crates.")
+	_, _ = sess.AppendUser("What percentage of my context is occupied by tool outputs vs instructions and tools?")
+
+	const iters = 20000
+	tStart := time.Now()
+	var snap anytok.XrayFastReport
+	for i := 0; i < iters; i++ {
+		snap = sess.Xray(512, false)
+	}
+	nsPerXray := float64(time.Since(tStart).Nanoseconds()) / float64(iters)
+	if snap.TotalInputTokens < 1_050_000 {
+		t.Fatalf("expected >= 1.05M tokens in session, got %d", snap.TotalInputTokens)
+	}
+	t.Logf(
+		"1M+ Token Session.Xray (%d tok): %.2f ns/call | Instructions=%.2f%% (%d) | Tools=%.2f%% (%d) | Messages=%.2f%% (User=%d, Asst=%d, Reasoning=%d, ToolCalls=%d, ToolResults=%d [%.2f%%]) | Framing=%.2f%% (%d) | Cost=$%.4f",
+		snap.TotalInputTokens,
+		nsPerXray,
+		snap.Shares.InstructionsPct, snap.InstructionsTokens,
+		snap.Shares.ToolsPct, snap.ToolsTokens,
+		snap.Shares.MessagesTotalPct,
+		snap.UserMessagesTokens, snap.AssistantMessagesTokens, snap.ReasoningTokens,
+		snap.ToolCallsTokens, snap.ToolResultsTokens, snap.Shares.ToolResultsPct,
+		snap.Shares.FramingOverheadPct, snap.FramingOverheadTokens,
+		snap.Cost.TotalCostUSD,
+	)
+
+	// Verify AST-safe nanosecond TrimOldestToFit preserves tool_call <-> tool_result pairing
+	dropped := sess.TrimOldestToFit(120_000)
+	afterTrim := sess.Xray(512, false)
+	if dropped == 0 || afterTrim.TotalInputTokens > 120_000 || afterTrim.ToolCallCount != afterTrim.ToolResultCount {
+		t.Fatalf("unexpected TrimOldestToFit state: dropped=%d tokens=%d calls=%d results=%d",
+			dropped, afterTrim.TotalInputTokens, afterTrim.ToolCallCount, afterTrim.ToolResultCount)
+	}
 }
 
 func TestPureGoUnixSocketSidecar(t *testing.T) {
@@ -272,4 +370,69 @@ func BenchmarkPureGoUnixSocket4KB(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkSessionXray1MTokens(b *testing.B) {
+	sess, err := anytok.NewSession("deepseek/deepseek-v4-flash")
+	if err != nil {
+		b.Fatal(err)
+	}
+	_, _ = sess.SetInstructions(strings.Repeat("System architecture rule: enforce strict token budgets. ", 450))
+	for i := 0; i < 20; i++ {
+		_, _ = sess.AddTool("mcp_search", "Search indexed repository files.", 4, 2, "query", "string", "limit", "integer")
+	}
+	bigToolOut := strings.Repeat("pub fn dispatch_worker(id: usize, buf: &[u8]) -> usize { buf.len() ^ id }\n", 1800)
+	for sess.TotalInputTokens() < 1_050_000 {
+		_, _ = sess.AppendToolCall("call_1", "mcp_search", `{"query":"dispatch_worker"}`)
+		_, _ = sess.AppendToolResult("call_1", bigToolOut)
+	}
+	_, _ = sess.AppendUser("Summarize the bottleneck.")
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	var sink int
+	for i := 0; i < b.N; i++ {
+		rep := sess.Xray(512, false)
+		sink += rep.TotalInputTokens
+	}
+	if sink == 0 {
+		b.Fatal("unexpected zero sink")
+	}
+}
+
+func BenchmarkXrayFastAgentRequest(b *testing.B) {
+	reqJSON := `{
+		"model": "deepseek/deepseek-v4-flash",
+		"messages": [
+			{"role": "system", "content": "` + strings.Repeat("You are TideRT orchestrator. ", 80) + `"},
+			{"role": "user", "content": "Inspect all 16 worker pools and check memory pressure."},
+			{
+				"role": "assistant",
+				"content": "Checking telemetry across shards.",
+				"reasoning_content": "` + strings.Repeat("Analyzing shard p99 tail latency and GC pauses. ", 40) + `",
+				"tool_calls": [{"id": "tc_1", "type": "function", "function": {"name": "get_metrics", "arguments": "{\"shard\":1}"}}]
+			},
+			{"role": "tool", "tool_call_id": "tc_1", "content": "` + strings.Repeat("shard_ok=true latency_us=14.2 ", 120) + `"},
+			{"role": "user", "content": "Give me the breakdown."}
+		],
+		"tools": [{
+			"type": "function",
+			"function": {
+				"name": "get_metrics",
+				"description": "Fetch live node telemetry across cluster shards.",
+				"parameters": {"type": "object", "properties": {"shard": {"type": "integer", "description": "Shard ID"}}}
+			}
+		}]
+	}`
+	opts := anytok.CountOptions{Model: "deepseek/deepseek-v4-flash", OutputTokens: 256}
+	_, _ = anytok.XrayFast(reqJSON, opts)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rep, err := anytok.XrayFast(reqJSON, opts)
+		if err != nil || rep.TotalInputTokens == 0 {
+			b.Fatalf("unexpected: %v %+v", err, rep)
+		}
+	}
+}
+
 

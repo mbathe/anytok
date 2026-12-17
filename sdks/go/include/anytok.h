@@ -137,6 +137,124 @@ int32_t anytok_is_exact_model(
 /* Test entrypoint: triggers a simulated Rust panic inside `catch_unwind` and returns -2 when caught safely. */
 int32_t anytok_test_simulate_panic(void);
 
+/* Zero-allocation binary C-ABI X-Ray breakdown struct (0 mallocs, 0 JSON serialization across CGO!). */
+typedef struct {
+    uint64_t total_input_tokens;
+    uint64_t context_window;
+    uint64_t cacheable_prefix_tokens;
+
+    uint64_t instructions_tokens;
+    uint64_t tools_tokens;
+    uint64_t messages_total_tokens;
+    uint64_t user_messages_tokens;
+    uint64_t last_user_tokens;
+    uint64_t assistant_messages_tokens;
+    uint64_t reasoning_tokens;
+    uint64_t tool_calls_tokens;
+    uint64_t tool_results_tokens;
+    uint64_t media_total_tokens;
+    uint64_t image_tokens;
+    uint64_t pdf_tokens;
+    uint64_t audio_video_tokens;
+    uint64_t structured_output_tokens;
+    uint64_t framing_overhead_tokens;
+
+    double context_used_pct;
+    double instructions_pct;
+    double tools_pct;
+    double messages_total_pct;
+    double user_messages_pct;
+    double last_user_pct;
+    double assistant_messages_pct;
+    double reasoning_pct;
+    double tool_calls_pct;
+    double tool_results_pct;
+    double media_pct;
+    double structured_output_pct;
+    double framing_overhead_pct;
+
+    double input_cost_usd;
+    double cached_read_cost_usd;
+    double cache_write_cost_usd;
+    double output_cost_usd;
+    double total_cost_usd;
+    double uncached_baseline_usd;
+    double cache_savings_usd;
+
+    uint32_t message_count;
+    uint32_t tool_count;
+    uint32_t tool_call_count;
+    uint32_t tool_result_count;
+    uint32_t flags;
+    uint32_t _reserved;
+} AnytokXrayFastC;
+
+int32_t anytok_xray_fast_json(
+    const uint8_t* payload_ptr,
+    size_t payload_len,
+    const uint8_t* model_ptr,
+    size_t model_len,
+    size_t output_tokens,
+    int32_t batch_mode,
+    AnytokXrayFastC* out_report
+);
+
+int32_t anytok_xray_fast_parts_packed(
+    const uint8_t* blob_ptr,
+    const size_t* offsets_ptr,
+    const uint8_t* kinds_ptr,
+    const uint32_t* prop_counts_ptr,
+    const uint32_t* enum_counts_ptr,
+    size_t num_parts,
+    const uint8_t* model_ptr,
+    size_t model_len,
+    size_t output_tokens,
+    int32_t batch_mode,
+    AnytokXrayFastC* out_report
+);
+
+typedef struct {
+    uint64_t context_window;
+    uint64_t base_tokens;
+    uint64_t per_message_tokens;
+    uint64_t per_name_tokens;
+    uint64_t tool_call_tokens;
+    uint64_t tool_result_tokens;
+    uint64_t tool_activation_tokens;
+    uint64_t per_tool_tokens;
+    uint64_t per_property_tokens;
+    uint64_t enum_item_tokens;
+    uint64_t structured_output_base_tokens;
+    uint64_t pdf_tokens_per_page;
+    double audio_tokens_per_sec;
+    double video_tokens_per_sec;
+    double input_usd_per_m;
+    double output_usd_per_m;
+    double cache_read_usd_per_m;
+    double cache_write_usd_per_m;
+    double batch_discount;
+    uint64_t tier2_threshold_tokens;
+    double tier2_input_usd_per_m;
+    double tier2_output_usd_per_m;
+    uint32_t flags;
+    uint32_t id_len;
+    uint8_t id_bytes[96];
+} AnytokModelMetaC;
+
+int32_t anytok_get_model_meta(
+    const uint8_t* model_ptr,
+    size_t model_len,
+    AnytokModelMetaC* out_meta
+);
+
+int64_t anytok_count_image_tokens(
+    const uint8_t* model_ptr,
+    size_t model_len,
+    uint32_t width,
+    uint32_t height,
+    int32_t detail_code
+);
+
 #ifdef __cplusplus
 }
 #endif

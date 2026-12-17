@@ -36,6 +36,14 @@ package anytok
 #cgo nocallback anytok_fit_json
 #cgo nocallback anytok_list_models_json
 #cgo nocallback anytok_free_string
+#cgo noescape anytok_xray_fast_json
+#cgo nocallback anytok_xray_fast_json
+#cgo noescape anytok_xray_fast_parts_packed
+#cgo nocallback anytok_xray_fast_parts_packed
+#cgo noescape anytok_get_model_meta
+#cgo nocallback anytok_get_model_meta
+#cgo noescape anytok_count_image_tokens
+#cgo nocallback anytok_count_image_tokens
 
 #include "include/anytok.h"
 */

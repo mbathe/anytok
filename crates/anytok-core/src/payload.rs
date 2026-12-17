@@ -27,6 +27,10 @@ pub enum NormalizedPart {
         text: String,
         cache_control: bool,
     },
+    Reasoning {
+        text: String,
+        cache_control: bool,
+    },
     Image {
         label: String,
         meta: ImageMeta,
@@ -269,6 +273,18 @@ impl NormalizedPayload {
             parse_content_into_parts(content, &mut parts);
         }
 
+        // OpenAI / DeepSeek / Qwen / MiMo / vLLM `reasoning_content` or `reasoning` string on assistant turns
+        for rkey in ["reasoning_content", "reasoning"] {
+            if let Some(r_str) = m.get(rkey).and_then(Value::as_str)
+                && !r_str.is_empty()
+            {
+                parts.push(NormalizedPart::Reasoning {
+                    text: r_str.to_string(),
+                    cache_control: false,
+                });
+            }
+        }
+
         // OpenAI `tool_calls` array on assistant message
         if let Some(tcs) = m.get("tool_calls").and_then(Value::as_array) {
             for tc in tcs {
@@ -363,10 +379,41 @@ fn parse_single_part_block(block: &Value, out: &mut Vec<NormalizedPart>) {
     match kind {
         "text" | "input_text" | "output_text" => {
             if let Some(t) = block.get("text").and_then(Value::as_str) {
-                out.push(NormalizedPart::Text {
+                if block.get("thought").and_then(Value::as_bool) == Some(true) {
+                    out.push(NormalizedPart::Reasoning {
+                        text: t.to_string(),
+                        cache_control: has_cache,
+                    });
+                } else {
+                    out.push(NormalizedPart::Text {
+                        text: t.to_string(),
+                        cache_control: has_cache,
+                    });
+                }
+            }
+        }
+        "thinking" | "redacted_thinking" | "reasoning" => {
+            if let Some(t) = block
+                .get("thinking")
+                .or_else(|| block.get("text"))
+                .and_then(Value::as_str)
+                && !t.is_empty()
+            {
+                out.push(NormalizedPart::Reasoning {
                     text: t.to_string(),
                     cache_control: has_cache,
                 });
+            } else if let Some(summary) = block.get("summary").and_then(Value::as_array) {
+                for item in summary {
+                    if let Some(t) = item.get("text").and_then(Value::as_str)
+                        && !t.is_empty()
+                    {
+                        out.push(NormalizedPart::Reasoning {
+                            text: t.to_string(),
+                            cache_control: has_cache,
+                        });
+                    }
+                }
             }
         }
         "image_url" | "input_image" => {
@@ -504,12 +551,19 @@ fn parse_single_part_block(block: &Value, out: &mut Vec<NormalizedPart>) {
             });
         }
         _ => {
-            // Gemini untyped parts: `{ "text": "..." }`, `{ "inlineData": { "mimeType", "data" } }`, `{ "functionCall": ... }`
+            // Gemini untyped parts: `{ "text": "..." }`, `{ "thought": true, "text": "..." }`, `{ "inlineData": ... }`, `{ "functionCall": ... }`
             if let Some(t) = block.get("text").and_then(Value::as_str) {
-                out.push(NormalizedPart::Text {
-                    text: t.to_string(),
-                    cache_control: has_cache,
-                });
+                if block.get("thought").and_then(Value::as_bool) == Some(true) {
+                    out.push(NormalizedPart::Reasoning {
+                        text: t.to_string(),
+                        cache_control: has_cache,
+                    });
+                } else {
+                    out.push(NormalizedPart::Text {
+                        text: t.to_string(),
+                        cache_control: has_cache,
+                    });
+                }
             } else if let Some(inline) = block.get("inlineData").or_else(|| block.get("inline_data"))
             {
                 let mime = inline

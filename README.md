@@ -18,13 +18,13 @@
 
 1. **100% Self-Contained Zero-Download Binary (`~37 MB` standalone, `~3.1 MB`/vocab L3-Resident Cache)** — Embeds all 49 compressed official vocabularies (`crates/anytok-core/vocabs/*.ezbpe`, 6,565,586 exact BPE, SentencePiece, SuperBPE, WordPiece, and Unigram rules) directly in `.rodata`. Works out of the box on completely air-gapped servers with **zero external downloads**, lazily promoting only touched vocabularies into compact 8-byte-slot POSIX `mmap` tables (`ATBPE006`, `~3.1 MB` for DeepSeek, `-69%` disk footprint, or `0 bytes` on disk with `ANYTOK_NO_DISK_CACHE=1`).
 2. **Universal Global Coverage: 100% OpenRouter (`473/473`), 100% Ollama (`278/278`), 100% Cloud (`828/828`), Hugging Face GGUF & RAG Embeddings** — Natively resolves OpenRouter ([`docs/OPENROUTER_CATALOG.md`](./docs/OPENROUTER_CATALOG.md)), the full Ollama Library ([`docs/OLLAMA_AND_GLOBAL_CATALOG.md`](./docs/OLLAMA_AND_GLOBAL_CATALOG.md)) including size-aware distillations (`deepseek-r1:14b` -> `QwenBpe` vs `deepseek-r1:70b` -> `Llama3Bpe` vs `deepseek-r1:671b` -> `DeepSeekBpe`), AWS Bedrock (`us.anthropic.claude-...-v1:0`, `221/221`), Google Vertex AI (`@default`, `-maas`, `53/53`), Azure AI Foundry (`104/104`), Fireworks AI (`accounts/fireworks/routers/...`), Cloudflare Workers AI (`@cf/...`), community Hugging Face GGUF/AWQ/MLX repositories (`unsloth/Qwen4-35B-A3B-GGUF`), and RAG Embeddings (`BAAI/bge-m3`, `multilingual-e5`, `jina-embeddings-v3`, `bge-small/base/large`, `nomic-embed-text`, `all-MiniLM`, `text-embedding-3-*`, `Qwen3-Embedding`, `gemini-embedding-001`).
-3. **Prompt X-Ray (`anytok xray`)** — Decomposes any OpenAI, Anthropic, or Gemini JSON request into `System`, `MCP / Tools` (ranked heaviest-first), `Images`, `PDFs`, `Audio/Video`, `History`, and `Framing Overhead`, with automatic SIMD lints for **Prompt-Cache Busters** (dynamic ISO timestamps/UUIDs in system prompts) and oversized images.
+3. **Zero-DOM Prompt X-Ray (`anytok xray` / `XrayFast` / `XrayParts` — `3.1 µs`, `0 allocs/op`) & Nanosecond 1M-Token `Session` (`~22 ns/op` on `1,000,000+` tokens, `0 allocs/op`)** — Decomposes any OpenAI, Anthropic, or Gemini request into **`Instructions` (`System`), `Tools / MCP Schemas` (ranked heaviest-first), `User Messages` (+ `Last User`), `Assistant Messages`, `Reasoning / Thinking`, `Tool Calls`, `Tool Results`, `Images`, `PDFs`, `Audio/Video`, `Structured Output`, and `Framing Overhead`**, each with its exact token count and **`%` share**, plus automatic SIMD lints for **Prompt-Cache Busters** and **MCP Tool Bloat**. In live multi-turn agent loops (`XraySession` / Go `anytok.Session`), incremental tracking produces the full `1,000,000+` token granular breakdown + USD cost in **`~22 nanoseconds` (`0 B/op`, `0 allocs/op`, 100% exact, zero collision risk)**.
 4. **1 Payload → 20 Flagship or All 809 Models Matrix (`anytok compare [--all]`)** — Compares exact model-specific multimodal token counts, context window %, and cached/uncached costs across providers in microseconds.
 5. **Coding Agent & MCP Context Auditor (`anytok audit`)** — Scans any repository (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules`, `SKILL.md`, `mcp.json`) to measure how much of your context window is burned on **Turn 0 before typing "Hello"**.
 6. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` without ever orphaning a `tool_call` / `tool_result` pair (zero HTTP 400 errors).
 7. **Native Python (`PyO3` ABI3) & Node.js / Bun / TypeScript (`N-API`) SDKs** — Releases the Python GIL (`0.68 ms` vs `tiktoken` `46.0 ms` on 1 MB in Python — **67.6x faster**!) and runs natively in Node.js (`0.99 ms` / MB) and Bun (`0.48 ms` / MB) with full TypeScript `.d.ts` and PEP 561 `.pyi` typings plus multi-core `rayon` batch counting (`count_batch` / `countBatch`).
 8. **Built-in Model Context Protocol Server (`anytok mcp`)** — Zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit` directly to Claude Code, Claude Desktop, Cursor, Windsurf, Zed, Cline, and Antigravity.
-9. **5-Platform Turnkey Panic-Safe Go 1.27.4 SDK (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships `.llvmbc`-stripped static `libanytok.a` archives for Linux (x86_64 & ARM64), macOS (Apple Silicon & Intel), and **Windows (`x86_64`)** directly inside the Go module for zero-setup `go get github.com/mbathe/anytok/sdks/go@v0.10.1`, exposes `anytok.IsExactModel(model)` and zero-copy `anytok.CountRaw` / `anytok.CountRawSpecial` (`20–50x` faster on repeated 100%-byte-verified prompts via 2-hit L1d admission memoization, with zero cross-core cache contention across 16+ concurrent goroutines on unseen texts), handles arbitrary/invalid UTF-8 bytes lossily (`U+FFFD`) without error, isolates every `extern "C"` boundary with `std::panic::catch_unwind`, and enforces an automated `<= +2.0%` non-overlapping 2 KB & 20 KB performance regression gate (`scripts/bench_vs_previous_release.py`).
+9. **5-Platform Turnkey Panic-Safe Go 1.27.4 SDK (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships `.llvmbc`-stripped static `libanytok.a` archives for Linux (x86_64 & ARM64), macOS (Apple Silicon & Intel), and **Windows (`x86_64`)** directly inside the Go module for zero-setup `go get github.com/mbathe/anytok/sdks/go@v0.11.0`, exposes `anytok.IsExactModel`, zero-copy `anytok.CountRaw` / `anytok.CountRawSpecial`, Zero-DOM binary-ABI `anytok.XrayFast` (`3.1 µs`, `0 B/op`, `0 allocs/op`) & `anytok.XrayParts`, and nanosecond incremental `anytok.NewSession` (`22.3 ns/op`, `0 B/op`, `0 allocs/op` on `1,000,000+` token conversations!), handles arbitrary/invalid UTF-8 bytes lossily (`U+FFFD`) without error, isolates every `extern "C"` boundary with `std::panic::catch_unwind`, and enforces an automated `<= +2.0%` non-overlapping 2 KB & 20 KB performance regression gate (`scripts/bench_vs_previous_release.py`).
 
 ---
 
@@ -180,7 +180,7 @@ cargo build --release -p anytok-cli
 
 ```bash
 # Install prebuilt Linux x86_64 ABI3 wheel directly from GitHub Releases (or build locally via `maturin develop --release`)
-pip install https://github.com/mbathe/anytok/releases/download/v0.10.1/anytok-0.10.1-cp38-abi3-manylinux_2_34_x86_64.whl
+pip install https://github.com/mbathe/anytok/releases/download/v0.11.0/anytok-0.11.0-cp38-abi3-manylinux_2_34_x86_64.whl
 ```
 
 ```python
@@ -203,7 +203,7 @@ audit = anytok.audit(".")
 
 ```bash
 # Install directly from GitHub Releases (includes native N-API addon + TypeScript .d.ts)
-npm install https://github.com/mbathe/anytok/releases/download/v0.10.1/anytok-0.10.1.tgz
+npm install https://github.com/mbathe/anytok/releases/download/v0.11.0/anytok-0.11.0.tgz
 ```
 
 ```ts
@@ -223,7 +223,7 @@ const trimmed = fit(payload, { model: "openai/gpt-4o", maxInputTokens: 4000 });
 Installable directly via `go get` on **Linux (Intel/AMD & ARM64)**, **macOS (Apple Silicon & Intel)**, and **Windows (`amd64`)** with zero external build steps (`libanytok.a` is embedded inside `sdks/go/prebuilt/{linux_amd64,linux_arm64,darwin_arm64,darwin_amd64,windows_amd64}/`, invalid UTF-8 byte sequences are decoded lossily via `U+FFFD` without error, and every C-ABI entrypoint is wrapped in `std::panic::catch_unwind`):
 
 ```bash
-go get github.com/mbathe/anytok/sdks/go@v0.10.1
+go get github.com/mbathe/anytok/sdks/go@v0.11.0
 ```
 
 ```go
@@ -235,14 +235,25 @@ import (
 )
 
 func main() {
-	// Zero C.CString heap allocation — borrows Go string/slice memory directly!
+	// 1. Zero-copy raw counting & model exactness metadata
 	exact := anytok.IsExactModel("deepseek/deepseek-v4-flash") // true (false for Claude/Gemini/Nova/Grok-4)
 	tokens, _ := anytok.CountRaw("pub fn main() {}", "deepseek/deepseek-v4-flash")
-	fromBytes, _ := anytok.CountRawBytes([]byte("raw bytes (even non-UTF-8 safe)"), "BAAI/bge-m3")
 	withSpecial, _ := anytok.CountRawSpecial("<think>step 1</think>｜DSML｜", "deepseek/deepseek-v4-flash")
-	batch, _ := anytok.CountBatch([]string{"doc 1", "doc 2"}, "BAAI/bge-m3")
-	res, _ := anytok.Count(payloadJSON, anytok.CountOptions{Model: "openai/gpt-5.4", OutputTokens: 500})
-	fmt.Println(exact, tokens, fromBytes, withSpecial, batch, res.InputTokens, res.Cost.TotalCostUSD)
+
+	// 2. Stateless Zero-DOM JSON X-Ray (~3.1 µs, 0 B/op, 0 allocs/op across CGO!)
+	xf, _ := anytok.XrayFast(payloadJSON, anytok.CountOptions{Model: "deepseek/deepseek-v4-flash", OutputTokens: 512})
+	fmt.Printf("Total=%d | Instructions=%.1f%% | Tools=%.1f%% | ToolResults=%.1f%%\n",
+		xf.TotalInputTokens, xf.Shares.InstructionsPct, xf.Shares.ToolsPct, xf.Shares.ToolResultsPct)
+
+	// 3. Nanosecond Incremental 1,000,000+ Token Agent Session (~22 ns/op, 0 B/op, 0 allocs/op, 100% exact!)
+	sess, _ := anytok.NewSession("deepseek/deepseek-v4-flash")
+	_, _ = sess.SetInstructions("You are TideRT orchestrator.")
+	_, _ = sess.AddTool("search_repo", "Search repository files.", 3, 0, "query", "string", "limit")
+	_, _ = sess.AppendUser("Audit latency across all 16 shards.")
+	_, _ = sess.AppendToolCall("tc_1", "search_repo", `{"query":"dispatch"}`)
+	_, _ = sess.AppendToolResult("tc_1", largeToolOutput)
+	snap := sess.Xray(512, false) // ~22 ns even on 1,000,000+ tokens!
+	fmt.Println(exact, tokens, withSpecial, snap.TotalInputTokens, snap.Shares.ToolsPct, snap.Cost.TotalCostUSD)
 }
 ```
 
