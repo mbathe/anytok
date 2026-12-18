@@ -1,11 +1,11 @@
 {
   "name": "anytok",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "description": "Ultra-fast, 100% offline pre-flight LLM & RAG token counter, multimodal context X-Ray, 809-model cost matrix, and AST-safe budget fitter (49 embedded official vocabularies, zero downloads)",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mbathe/anytok.git"
+    "url": "git+https://github.com/tidert/anytok.git"
   },
   "main": "index.js",
   "module": "index.mjs",

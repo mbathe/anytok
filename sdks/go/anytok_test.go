@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	anytok "github.com/mbathe/anytok/sdks/go"
-	"github.com/mbathe/anytok/sdks/go/client"
+	anytok "github.com/tidert/anytok/sdks/go"
+	"github.com/tidert/anytok/sdks/go/client"
 )
 
 func TestNativeGoCGO(t *testing.T) {

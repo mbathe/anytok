@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"time"
 
-	anytok "github.com/mbathe/anytok/sdks/go"
+	anytok "github.com/tidert/anytok/sdks/go"
 )
 
 type rawCountReq struct {

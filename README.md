@@ -24,7 +24,7 @@
 6. **AST-Safe Budget Guard (`anytok fit`)** — Trims oversized payloads to satisfy `max_input_tokens` or `max_cost_usd` without ever orphaning a `tool_call` / `tool_result` pair (zero HTTP 400 errors).
 7. **Native Python (`PyO3` ABI3) & Node.js / Bun / TypeScript (`N-API`) SDKs** — Releases the Python GIL (`0.68 ms` vs `tiktoken` `46.0 ms` on 1 MB in Python — **67.6x faster**!) and runs natively in Node.js (`0.99 ms` / MB) and Bun (`0.48 ms` / MB) with full TypeScript `.d.ts` and PEP 561 `.pyi` typings plus multi-core `rayon` batch counting (`count_batch` / `countBatch`).
 8. **Built-in Model Context Protocol Server (`anytok mcp`)** — Zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing `anytok_count`, `anytok_xray`, `anytok_compare`, `anytok_audit`, and `anytok_fit` directly to Claude Code, Claude Desktop, Cursor, Windsurf, Zed, Cline, and Antigravity.
-9. **5-Platform Turnkey Panic-Safe Go 1.27.4 SDK (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships `.llvmbc`-stripped static `libanytok.a` archives for Linux (x86_64 & ARM64), macOS (Apple Silicon & Intel), and **Windows (`x86_64`)** directly inside the Go module for zero-setup `go get github.com/mbathe/anytok/sdks/go@v0.11.1`, exposes `anytok.IsExactModel`, zero-copy `anytok.CountRaw` / `anytok.CountRawSpecial`, Zero-DOM binary-ABI `anytok.XrayFast` (`3.1 µs`, `0 B/op`, `0 allocs/op`) & `anytok.XrayParts`, and nanosecond incremental `anytok.NewSession` (`22.3 ns/op`, `0 B/op`, `0 allocs/op` on `1,000,000+` token conversations!), handles arbitrary/invalid UTF-8 bytes lossily (`U+FFFD`) without error, isolates every `extern "C"` boundary with `std::panic::catch_unwind`, and enforces an automated `<= +2.0%` non-overlapping 2 KB & 20 KB performance regression gate (`scripts/bench_vs_previous_release.py`).
+9. **5-Platform Turnkey Panic-Safe Go 1.27.4 SDK (`linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64` + `CGO_ENABLED=0` Client), C/C++ FFI & Microservice Daemon (`anytok serve`)** — Ships `.llvmbc`-stripped static `libanytok.a` archives for Linux (x86_64 & ARM64), macOS (Apple Silicon & Intel), and **Windows (`x86_64`)** directly inside the Go module for zero-setup `go get github.com/tidert/anytok/sdks/go@v0.12.0`, exposes `anytok.IsExactModel`, zero-copy `anytok.CountRaw` / `anytok.CountRawSpecial`, Zero-DOM binary-ABI `anytok.XrayFast` (`3.1 µs`, `0 B/op`, `0 allocs/op`) & `anytok.XrayParts`, and nanosecond incremental `anytok.NewSession` (`22.3 ns/op`, `0 B/op`, `0 allocs/op` on `1,000,000+` token conversations!), handles arbitrary/invalid UTF-8 bytes lossily (`U+FFFD`) without error, isolates every `extern "C"` boundary with `std::panic::catch_unwind`, and enforces an automated `<= +2.0%` non-overlapping 2 KB & 20 KB performance regression gate (`scripts/bench_vs_previous_release.py`).
 
 ---
 
@@ -150,7 +150,7 @@ Every row below was tested directly against its **official upstream reference li
 ### 1. CLI
 
 ```bash
-git clone https://github.com/mbathe/anytok.git
+git clone https://github.com/tidert/anytok.git
 cd anytok
 cargo build --release -p anytok-cli
 
@@ -180,7 +180,7 @@ cargo build --release -p anytok-cli
 
 ```bash
 # Install prebuilt Linux x86_64 ABI3 wheel directly from GitHub Releases (or build locally via `maturin develop --release`)
-pip install https://github.com/mbathe/anytok/releases/download/v0.11.1/anytok-0.11.1-cp38-abi3-manylinux_2_34_x86_64.whl
+pip install https://github.com/tidert/anytok/releases/download/v0.12.0/anytok-0.12.0-cp38-abi3-manylinux_2_34_x86_64.whl
 ```
 
 ```python
@@ -203,7 +203,7 @@ audit = anytok.audit(".")
 
 ```bash
 # Install directly from GitHub Releases (includes native N-API addon + TypeScript .d.ts)
-npm install https://github.com/mbathe/anytok/releases/download/v0.11.1/anytok-0.11.1.tgz
+npm install https://github.com/tidert/anytok/releases/download/v0.12.0/anytok-0.12.0.tgz
 ```
 
 ```ts
@@ -223,7 +223,7 @@ const trimmed = fit(payload, { model: "openai/gpt-4o", maxInputTokens: 4000 });
 Installable directly via `go get` on **Linux (Intel/AMD & ARM64)**, **macOS (Apple Silicon & Intel)**, and **Windows (`amd64`)** with zero external build steps (`libanytok.a` is embedded inside `sdks/go/prebuilt/{linux_amd64,linux_arm64,darwin_arm64,darwin_amd64,windows_amd64}/`, invalid UTF-8 byte sequences are decoded lossily via `U+FFFD` without error, and every C-ABI entrypoint is wrapped in `std::panic::catch_unwind`):
 
 ```bash
-go get github.com/mbathe/anytok/sdks/go@v0.11.1
+go get github.com/tidert/anytok/sdks/go@v0.12.0
 ```
 
 ```go
@@ -231,7 +231,7 @@ package main
 
 import (
 	"fmt"
-	anytok "github.com/mbathe/anytok/sdks/go"
+	anytok "github.com/tidert/anytok/sdks/go"
 )
 
 func main() {
@@ -300,7 +300,7 @@ Add `anytok` to `.mcp.json`, `claude_desktop_config.json`, Cursor, or Windsurf t
 
 ## Contributing
 
-Read [**CONTRIBUTING.md**](./CONTRIBUTING.md) or grab an open issue on [GitHub Issues](https://github.com/mbathe/anytok/issues).
+Read [**CONTRIBUTING.md**](./CONTRIBUTING.md) or grab an open issue on [GitHub Issues](https://github.com/tidert/anytok/issues).
 
 ## License
 

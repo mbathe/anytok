@@ -1,9 +1,9 @@
 class Anytok < Formula
   desc "Ultra-fast 100% local LLM & RAG token counter, multimodal X-Ray, MCP server, and budget fitter"
-  homepage "https://github.com/mbathe/anytok"
-  url "https://github.com/mbathe/anytok/archive/refs/tags/v0.11.1.tar.gz"
+  homepage "https://github.com/tidert/anytok"
+  url "https://github.com/tidert/anytok/archive/refs/tags/v0.12.0.tar.gz"
   license "MIT"
-  head "https://github.com/mbathe/anytok.git", branch: "main"
+  head "https://github.com/tidert/anytok.git", branch: "main"
 
   depends_on "rust" => :build
 
